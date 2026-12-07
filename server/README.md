@@ -1,6 +1,6 @@
 # 同频 API
 
-Hono + Zod + PostgreSQL。开发期数据库是 PGlite（Postgres 16 编成 WASM），进程内、免安装、随进程销毁。
+Hono + Zod + PostgreSQL。开发期数据库是 PGlite（Postgres 16 编成 WASM），数据目录 `.pgdata/`，免安装、重启不丢。
 
 ## 运行
 
