@@ -20,21 +20,10 @@ export const db = await PGlite.create(DATA_DIR);
 
 let ready: Promise<void> | null = null;
 
-/**
- * 迁移闸门：schema.sql 是幂等之外的完整 DDL，用一个版本表保证只应用一次。
- * 加迁移时递增 VERSION 并在下方追加对应 SQL。
- */
-const SCHEMA_VERSION = 1;
-
+/** schema.sql 全部 IF NOT EXISTS，可重复执行；加表直接改文件即可 */
 export function ensureSchema(): Promise<void> {
   ready ??= (async () => {
-    await db.exec('create table if not exists _schema_version (version int primary key, applied_at timestamptz not null default now())');
-    const applied = await db.query<{ version: number }>('select version from _schema_version where version = $1', [SCHEMA_VERSION]);
-    if (applied.rows.length > 0) return;
-
-    const sql = fs.readFileSync(SCHEMA_PATH, 'utf8');
-    await db.exec(sql);
-    await db.query('insert into _schema_version (version) values ($1)', [SCHEMA_VERSION]);
+    await db.exec(fs.readFileSync(SCHEMA_PATH, 'utf8'));
   })();
   return ready;
 }

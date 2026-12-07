@@ -201,5 +201,7 @@ export function createHttpApi(baseUrl: string): Api {
       await request('/me/delete', { method: 'POST', body: JSON.stringify({ confirm: true }) });
       await clearTokens();
     },
+
+    updateLocation: (payload) => request('/me/location', { method: 'POST', body: JSON.stringify(payload) }),
   };
 }

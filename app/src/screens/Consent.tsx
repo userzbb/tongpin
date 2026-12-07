@@ -27,7 +27,7 @@ export default function Consent({ navigation }: RootProps<'Consent'>) {
   const passed = done || Boolean(consents.data?.accepted && consents.data.ageVerified);
 
   useEffect(() => {
-    if (passed) navigation.replace('Interests');
+    if (passed) navigation.replace('Location');
   }, [passed, navigation]);
 
   if (passed) return null;

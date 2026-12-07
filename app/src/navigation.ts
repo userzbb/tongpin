@@ -5,6 +5,7 @@ import type { CompositeScreenProps } from '@react-navigation/native';
 export type RootStackParamList = {
   Login: undefined;
   Consent: undefined;
+  Location: undefined;
   Interests: undefined;
   Main: undefined;
   Chat: { name: string; matchId: string };

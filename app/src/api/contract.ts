@@ -63,4 +63,10 @@ export interface Api {
   block(userId: string): Promise<void>;
   /** 20. POST /me/delete —— 注销账号，服务端擦除资料并吊销所有会话 */
   deleteAccount(): Promise<void>;
+  /** 21. POST /me/location —— 经纬度只用于算网格，服务端不落库 */
+  updateLocation(payload: { lat: number; lng: number; city?: string; district?: string }): Promise<{
+    city: string | null;
+    district: string | null;
+    geoUpdatedAt: string | null;
+  }>;
 }

@@ -8,6 +8,7 @@ export type User = {
   name: string;
   age: number;
   city: string;
+  district?: string;
   distanceKm?: number;
   photo?: Photo;
   bio: string;
@@ -71,6 +72,7 @@ export type Prefs = {
   photoVisibility: '所有匹配' | '仅匹配对象';
   personalizedFeed: boolean;
   pushEnabled: boolean;
+  sameCityOnly: boolean;
 };
 
 export type Consents = {

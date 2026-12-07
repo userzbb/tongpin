@@ -9,6 +9,8 @@ import { seed } from './seed.ts';
 import { consumeOtp, issueRefresh, otpCooldown, phoneHash, revokeRefresh, rotateRefresh, signAccess, storeOtp, verifyAccess } from './auth.ts';
 import { isProduction, smsProvider } from './sms.ts';
 import { moderationProvider } from './moderation.ts';
+import { createUpload, storage, uploadRoot, verifyUploadToken } from './media.ts';
+import { decodeGeohashCenter, distanceMeters, encodeGeohash } from './geo.ts';
 
 await seed();
 
@@ -22,6 +24,7 @@ type UserRow = {
   nickname: string;
   birthday: string;
   city: string | null;
+  district: string | null;
   job: string | null;
   mbti: string | null;
   bio: string | null;
@@ -48,6 +51,7 @@ const toUser = (row: UserRow, hideDistance = false) => ({
   age: ageOf(row.birthday),
   mbti: row.mbti ?? '',
   city: row.city ?? '',
+  district: row.district ?? '',
   ...(hideDistance ? {} : { distanceKm: Math.round(((row.distance_m ?? 0) / 1000) * 10) / 10 }),
   photo: row.avatar_url,
   bio: row.bio ?? '',
@@ -58,7 +62,7 @@ const toUser = (row: UserRow, hideDistance = false) => ({
 });
 
 const USER_SELECT = `
-  select u.id, u.nickname, u.birthday, u.city, u.job, u.mbti, u.bio, u.avatar_url,
+  select u.id, u.nickname, u.birthday, u.city, u.district, u.job, u.mbti, u.bio, u.avatar_url,
          u.verified_at, u.last_seen_at,
          coalesce((select array_agg(tag order by tag) from user_interests i where i.user_id = u.id), '{}') as tags
     from users u`;
@@ -71,14 +75,17 @@ type ViewerPrefs = {
   verifiedOnly: boolean;
   hideDistance: boolean;
   personalized: boolean;
+  sameCityOnly: boolean;
+  city: string | null;
 };
 
 async function prefsOf(viewer: string): Promise<ViewerPrefs> {
   const row = await one<{
-    seeking: string; age_min: number; age_max: number; distance_km: number;
-    verified_only: boolean; hide_distance: boolean; personalized_feed: boolean;
+    seeking: string; city: string | null; age_min: number; age_max: number; distance_km: number;
+    verified_only: boolean; hide_distance: boolean; personalized_feed: boolean; same_city_only: boolean;
   }>(
-    `select u.seeking, p.age_min, p.age_max, p.distance_km, p.verified_only, p.hide_distance, p.personalized_feed
+    `select u.seeking, u.city, p.age_min, p.age_max, p.distance_km, p.verified_only,
+            p.hide_distance, p.personalized_feed, p.same_city_only
        from users u join user_prefs p on p.user_id = u.id where u.id = $1::uuid`,
     [viewer],
   );
@@ -90,6 +97,8 @@ async function prefsOf(viewer: string): Promise<ViewerPrefs> {
     verifiedOnly: row?.verified_only ?? false,
     hideDistance: row?.hide_distance ?? false,
     personalized: row?.personalized_feed ?? true,
+    sameCityOnly: row?.same_city_only ?? false,
+    city: row?.city ?? null,
   };
 }
 
@@ -368,6 +377,67 @@ app.post('/v1/me/consents', async (c) => {
   return c.json({ privacyVersion: body.privacyVersion, accepted: true, birthday: body.birthday, ageVerified: true });
 });
 
+// ---------- 位置 ----------
+
+/**
+ * 只收经纬度做一次编码，立刻丢弃：
+ *   1. 客户端拿到 GPS → 本地 encode 也可，服务端再兜底一次
+ *   2. 落库只有 geohash_500m（约 1.2km 网格）+ 城市/区县
+ *   3. 距离用两个网格中心点算，误差 ≤ 一个网格
+ */
+app.post('/v1/me/location', async (c) => {
+  const me = await authed(c);
+  const body = z
+    .object({
+      lat: z.number().min(-90).max(90),
+      lng: z.number().min(-180).max(180),
+      city: z.string().max(20).optional(),
+      district: z.string().max(20).optional(),
+    })
+    .parse(await c.req.json());
+
+  const hash = encodeGeohash(body.lat, body.lng);
+  const origin = decodeGeohashCenter(hash);
+
+  await query(
+    `update users
+        set geohash_500m = $2, city = coalesce($3, city), district = coalesce($4, district), geo_updated_at = now()
+      where id = $1::uuid`,
+    [me, hash, body.city ?? null, body.district ?? null],
+  );
+
+  // 重算我与他人的距离；没有分数的新用户按共同兴趣冷启动
+  const peers = await query<{ id: string; geohash: string | null }>(
+    `select id, geohash_500m as geohash from users
+      where id <> $1::uuid and status = 'active' and deleted_at is null`,
+    [me],
+  );
+  for (const peer of peers) {
+    const distance = peer.geohash ? distanceMeters(origin, decodeGeohashCenter(peer.geohash)) : 100000;
+    await query(
+      `insert into feed_scores (user_id, peer_id, score, distance_m)
+       values ($1::uuid, $2::uuid,
+               least(95, 50 + 10 * (select count(*)::int from user_interests a
+                                      join user_interests b on a.tag = b.tag
+                                     where a.user_id = $1::uuid and b.user_id = $2::uuid)), $3)
+       on conflict (user_id, peer_id) do update
+         set distance_m = excluded.distance_m, updated_at = now()`,
+      [me, peer.id, distance],
+    );
+  }
+
+  const row = await one<{ city: string | null; district: string | null; geo_updated_at: string }>(
+    'select city, district, geo_updated_at from users where id = $1::uuid',
+    [me],
+  );
+  return c.json({
+    city: row?.city ?? null,
+    district: row?.district ?? null,
+    geoUpdatedAt: row?.geo_updated_at ?? null,
+    // 不回传 hash，客户端不需要知道自己在哪个网格
+  });
+});
+
 // ---------- feed ----------
 
 async function feedPage(viewer: string, cursor: string | null) {
@@ -385,7 +455,8 @@ async function feedPage(viewer: string, cursor: string | null) {
                 and u.deleted_at is null
                 and ($3::text = 'all' or u.gender = $3::text)
                 and date_part('year', age(u.birthday)) between $4 and $5
-                and ($6::boolean = false or u.verified_at is not null)) sub
+                and ($6::boolean = false or u.verified_at is not null)
+                and ($8::boolean = false or u.city = $9::text)) sub
        join feed_scores s on s.user_id = $1::uuid and s.peer_id = sub.id
       where s.distance_m <= $7 * 1000
         and not exists (select 1 from likes l where l.from_user = $1::uuid and l.to_user = sub.id)
@@ -393,7 +464,7 @@ async function feedPage(viewer: string, cursor: string | null) {
         and not exists (select 1 from blocks b where b.blocker_id = $1::uuid and b.blocked_id = sub.id)
       order by ${order}
       limit 10 offset $2`,
-    [viewer, offset, prefs.seeking, prefs.ageMin, prefs.ageMax, prefs.verifiedOnly, prefs.distanceKm],
+    [viewer, offset, prefs.seeking, prefs.ageMin, prefs.ageMax, prefs.verifiedOnly, prefs.distanceKm, prefs.sameCityOnly, prefs.city ?? ''],
   );
   const items = rows.map((row) => toUser(row, prefs.hideDistance));
   return { items, nextCursor: items.length === 10 ? String(offset + 10) : null };

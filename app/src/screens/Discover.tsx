@@ -33,7 +33,10 @@ export default function Discover({ navigation }: TabProps<'Discover'>) {
   const cardH = Math.min(524, Math.round(height * 0.58));
 
   const feed = useResource(() => api.getFeed(), []);
+  const prefs = useResource(() => api.getPrefs(), []);
   const [cards, setCards] = useState<User[]>([]);
+  const [sameCity, setSameCity] = useState<boolean | null>(null);
+  const scope = sameCity ?? prefs.data?.sameCityOnly ?? false;
 
   useEffect(() => {
     if (feed.data) setCards(feed.data.items);
@@ -93,6 +96,22 @@ export default function Discover({ navigation }: TabProps<'Discover'>) {
           <Txt size={18} weight="700" style={{ letterSpacing: 2 }}>
             同频
           </Txt>
+          <Pressable
+            onPress={async () => {
+              const next = !scope;
+              setSameCity(next);
+              await api.savePrefs({ sameCityOnly: next });
+              feed.reload();
+            }}
+            accessibilityRole="button"
+            accessibilityLabel={scope ? '切换到全国' : '切换到同城'}
+            style={[styles.scope, { backgroundColor: scope ? colors.primarySoft : colors.surface }]}
+          >
+            <MapPin size={11} color={scope ? colors.primaryDeep : colors.ink3} />
+            <Txt size={11} weight="600" color={scope ? colors.primaryDeep : colors.ink3}>
+              {scope ? '同城' : '全国'}
+            </Txt>
+          </Pressable>
         </View>
         <View style={styles.topActions}>
           <Pressable
@@ -241,6 +260,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   brand: { flexDirection: 'row', alignItems: 'center', gap: 7 },
+  scope: { flexDirection: 'row', alignItems: 'center', gap: 3, paddingHorizontal: 8, paddingVertical: 5, borderRadius: 11, marginLeft: 2 },
   topActions: { flexDirection: 'row', alignItems: 'center', gap: 18 },
   bellDot: {
     position: 'absolute',

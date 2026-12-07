@@ -4,7 +4,7 @@
 
 -- ---------- 账号与合规 ----------
 
-CREATE TABLE users (
+CREATE TABLE IF NOT EXISTS users (
   id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   phone_hash      bytea NOT NULL UNIQUE,          -- 手机号只存哈希，明文不落库
   phone_masked    text NOT NULL,                  -- 展示用 138****6621
@@ -13,6 +13,7 @@ CREATE TABLE users (
   gender          text NOT NULL CHECK (gender IN ('male','female','other')),
   seeking         text NOT NULL CHECK (seeking IN ('male','female','all')),
   city            text,
+  district        text,
   job             text,
   mbti            char(4),
   bio             text CHECK (char_length(bio) <= 120),
@@ -23,14 +24,15 @@ CREATE TABLE users (
                   CHECK (status IN ('active','shadow_banned','banned','deleted')),
   -- 位置只存模糊格：500m 级别，永不存精确坐标（隐私红线）
   geohash_500m    text,
+  geo_updated_at  timestamptz,
   last_seen_at    timestamptz NOT NULL DEFAULT now(),
   created_at      timestamptz NOT NULL DEFAULT now(),
   updated_at      timestamptz NOT NULL DEFAULT now(),
   deleted_at      timestamptz
 );
-CREATE INDEX users_feed_idx ON users (status, geohash_500m) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS users_feed_idx ON users (status, geohash_500m) WHERE deleted_at IS NULL;
 
-CREATE TABLE user_photos (
+CREATE TABLE IF NOT EXISTS user_photos (
   id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id      uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   url          text NOT NULL,
@@ -41,19 +43,19 @@ CREATE TABLE user_photos (
   created_at   timestamptz NOT NULL DEFAULT now(),
   UNIQUE (user_id, position)
 );
-CREATE INDEX user_photos_ready_idx ON user_photos (user_id) WHERE review_state = 'approved';
+CREATE INDEX IF NOT EXISTS user_photos_ready_idx ON user_photos (user_id) WHERE review_state = 'approved';
 
-CREATE TABLE user_interests (
+CREATE TABLE IF NOT EXISTS user_interests (
   user_id  uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   tag      text NOT NULL,
   PRIMARY KEY (user_id, tag)
 );
-CREATE INDEX user_interests_tag_idx ON user_interests (tag);
+CREATE INDEX IF NOT EXISTS user_interests_tag_idx ON user_interests (tag);
 
 -- ---------- 认证 ----------
 
 -- 验证码只存哈希；一个手机号同时只有一条有效码
-CREATE TABLE otp_codes (
+CREATE TABLE IF NOT EXISTS otp_codes (
   phone_hash   bytea PRIMARY KEY,
   code_hash    bytea NOT NULL,
   sent_at      timestamptz NOT NULL DEFAULT now(),
@@ -62,7 +64,7 @@ CREATE TABLE otp_codes (
 );
 
 -- refresh token 存哈希，可撤销、可多设备
-CREATE TABLE refresh_tokens (
+CREATE TABLE IF NOT EXISTS refresh_tokens (
   id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id     uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   token_hash  bytea NOT NULL UNIQUE,
@@ -71,9 +73,9 @@ CREATE TABLE refresh_tokens (
   revoked_at  timestamptz,
   created_at  timestamptz NOT NULL DEFAULT now()
 );
-CREATE INDEX refresh_tokens_user_idx ON refresh_tokens (user_id) WHERE revoked_at IS NULL;
+CREATE INDEX IF NOT EXISTS refresh_tokens_user_idx ON refresh_tokens (user_id) WHERE revoked_at IS NULL;
 
-CREATE TABLE consents (
+CREATE TABLE IF NOT EXISTS consents (
   user_id         uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   privacy_version text NOT NULL,
   accepted_at     timestamptz NOT NULL DEFAULT now(),
@@ -82,7 +84,7 @@ CREATE TABLE consents (
   PRIMARY KEY (user_id, privacy_version)          -- 政策改版要重新同意
 );
 
-CREATE TABLE user_prefs (
+CREATE TABLE IF NOT EXISTS user_prefs (
   user_id           uuid PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   age_min           smallint NOT NULL DEFAULT 22,
   age_max           smallint NOT NULL DEFAULT 30,
@@ -92,6 +94,7 @@ CREATE TABLE user_prefs (
   hide_distance     boolean NOT NULL DEFAULT false,
   photo_visibility  text NOT NULL DEFAULT 'matched',   -- matched | all
   personalized_feed boolean NOT NULL DEFAULT true,     -- 算法推荐开关（可关闭）
+  same_city_only    boolean NOT NULL DEFAULT false,     -- 同城交友：只推荐同城
   push_enabled      boolean NOT NULL DEFAULT true,
   updated_at        timestamptz NOT NULL DEFAULT now(),
   CHECK (age_min >= 18 AND age_max <= 80 AND age_min <= age_max)
@@ -99,7 +102,7 @@ CREATE TABLE user_prefs (
 
 -- 推荐服务写这张表：同频度与距离都是「对某个观察者」而言，不属于用户本身。
 -- 客户端只读，不参与计算——避免把算法逻辑编译进 App。
-CREATE TABLE feed_scores (
+CREATE TABLE IF NOT EXISTS feed_scores (
   user_id     uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   peer_id     uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   score       smallint NOT NULL CHECK (score BETWEEN 0 AND 100),
@@ -107,11 +110,11 @@ CREATE TABLE feed_scores (
   updated_at  timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (user_id, peer_id)
 );
-CREATE INDEX feed_scores_rank_idx ON feed_scores (user_id, score DESC);
+CREATE INDEX IF NOT EXISTS feed_scores_rank_idx ON feed_scores (user_id, score DESC);
 
 -- ---------- 互动 ----------
 
-CREATE TABLE likes (
+CREATE TABLE IF NOT EXISTS likes (
   id         bigserial PRIMARY KEY,
   from_user  uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   to_user    uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -119,17 +122,17 @@ CREATE TABLE likes (
   created_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (from_user, to_user)                    -- 重复喜欢幂等
 );
-CREATE INDEX likes_inbox_idx ON likes (to_user, created_at DESC);
-CREATE INDEX likes_outbox_idx ON likes (from_user, created_at DESC);
+CREATE INDEX IF NOT EXISTS likes_inbox_idx ON likes (to_user, created_at DESC);
+CREATE INDEX IF NOT EXISTS likes_outbox_idx ON likes (from_user, created_at DESC);
 
-CREATE TABLE passes (
+CREATE TABLE IF NOT EXISTS passes (
   from_user  uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   to_user    uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   created_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (from_user, to_user)
 );
 
-CREATE TABLE matches (
+CREATE TABLE IF NOT EXISTS matches (
   id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_a          uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   user_b          uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -140,11 +143,11 @@ CREATE TABLE matches (
                   CHECK (status IN ('active','expired','blocked')),
   CHECK (user_a < user_b)                        -- 两个用户只可能有一条
 );
-CREATE UNIQUE INDEX matches_pair_idx ON matches (user_a, user_b);
-CREATE INDEX matches_inbox_idx ON matches (user_b, last_message_at DESC);
-CREATE INDEX matches_inbox2_idx ON matches (user_a, last_message_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS matches_pair_idx ON matches (user_a, user_b);
+CREATE INDEX IF NOT EXISTS matches_inbox_idx ON matches (user_b, last_message_at DESC);
+CREATE INDEX IF NOT EXISTS matches_inbox2_idx ON matches (user_a, last_message_at DESC);
 
-CREATE TABLE messages (
+CREATE TABLE IF NOT EXISTS messages (
   id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   match_id   uuid NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
   sender_id  uuid NOT NULL REFERENCES users(id),
@@ -160,12 +163,12 @@ CREATE TABLE messages (
   CHECK ((kind = 'text' AND body IS NOT NULL) OR (kind <> 'text' AND media_url IS NOT NULL))
 );
 -- 按会话时间倒序分页的主索引
-CREATE INDEX messages_thread_idx ON messages (match_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS messages_thread_idx ON messages (match_id, created_at DESC);
 
 -- 高并发下按月分区，示例：
--- CREATE TABLE messages_2026_01 PARTITION OF messages FOR VALUES FROM ('2026-01-01') TO ('2026-02-01');
+-- CREATE TABLE IF NOT EXISTS messages_2026_01 PARTITION OF messages FOR VALUES FROM ('2026-01-01') TO ('2026-02-01');
 
-CREATE TABLE message_reads (
+CREATE TABLE IF NOT EXISTS message_reads (
   message_id uuid NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
   user_id    uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   read_at    timestamptz NOT NULL DEFAULT now(),
@@ -174,7 +177,7 @@ CREATE TABLE message_reads (
 
 -- ---------- 安全与运营 ----------
 
-CREATE TABLE reports (
+CREATE TABLE IF NOT EXISTS reports (
   id           bigserial PRIMARY KEY,
   reporter_id  uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   target_id    uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -189,17 +192,17 @@ CREATE TABLE reports (
   handled_at   timestamptz,
   handler_id   uuid
 );
-CREATE INDEX reports_open_idx ON reports (status, created_at) WHERE status IN ('open','reviewing');
+CREATE INDEX IF NOT EXISTS reports_open_idx ON reports (status, created_at) WHERE status IN ('open','reviewing');
 
-CREATE TABLE blocks (
+CREATE TABLE IF NOT EXISTS blocks (
   blocker_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   blocked_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   created_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (blocker_id, blocked_id)
 );
-CREATE INDEX blocks_blocked_idx ON blocks (blocked_id);
+CREATE INDEX IF NOT EXISTS blocks_blocked_idx ON blocks (blocked_id);
 
-CREATE TABLE moderation_results (
+CREATE TABLE IF NOT EXISTS moderation_results (
   id          bigserial PRIMARY KEY,
   target_kind text NOT NULL CHECK (target_kind IN ('message','photo','profile_text')),
   target_id   text NOT NULL,
@@ -209,9 +212,9 @@ CREATE TABLE moderation_results (
   labels      jsonb,
   created_at  timestamptz NOT NULL DEFAULT now()
 );
-CREATE INDEX moderation_target_idx ON moderation_results (target_kind, target_id);
+CREATE INDEX IF NOT EXISTS moderation_target_idx ON moderation_results (target_kind, target_id);
 
-CREATE TABLE devices (
+CREATE TABLE IF NOT EXISTS devices (
   id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id    uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   push_token text NOT NULL,
@@ -220,7 +223,7 @@ CREATE TABLE devices (
   UNIQUE (push_token)
 );
 
-CREATE TABLE audit_log (
+CREATE TABLE IF NOT EXISTS audit_log (
   id         bigserial PRIMARY KEY,
   actor_id   uuid,
   action     text NOT NULL,
@@ -228,7 +231,7 @@ CREATE TABLE audit_log (
   meta       jsonb,
   created_at timestamptz NOT NULL DEFAULT now()
 );
-CREATE INDEX audit_actor_idx ON audit_log (actor_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS audit_actor_idx ON audit_log (actor_id, created_at DESC);
 
 -- ---------- 函数：对话列表一次查完，避免 N+1 ----------
 -- 视图不能带参数，所以用函数；$1 换成形参名。
@@ -262,3 +265,57 @@ LANGUAGE sql STABLE AS $$
      AND m.status = 'active'
    ORDER BY m.last_message_at DESC;
 $$;
+
+-- ---------- 媒体与变现 ----------
+
+-- 照片上传走预签名：服务端只存 key，具体对象在存储桶
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS district text;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS geo_updated_at timestamptz;
+ALTER TABLE user_prefs ADD COLUMN IF NOT EXISTS same_city_only boolean NOT NULL DEFAULT false;
+
+-- 会话清空按人记：清空后各自看不到历史，对方不受影响
+CREATE TABLE IF NOT EXISTS match_clears (
+  match_id   uuid NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+  user_id    uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  cleared_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (match_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS orders (
+  id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id      uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  sku          text NOT NULL,                 -- member_month | member_year
+  amount_cents integer NOT NULL CHECK (amount_cents > 0),
+  status       text NOT NULL DEFAULT 'pending'
+               CHECK (status IN ('pending','paid','failed','refunded')),
+  provider     text NOT NULL,                 -- alipay | wechat | apple
+  provider_ref text,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  paid_at      timestamptz
+);
+CREATE INDEX IF NOT EXISTS orders_user_idx ON orders (user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS notifications (
+  id         bigserial PRIMARY KEY,
+  user_id    uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind       text NOT NULL CHECK (kind IN ('like','match','message','system','moderation')),
+  title      text NOT NULL,
+  body       text,
+  data       jsonb,
+  read_at    timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS notifications_inbox_idx ON notifications (user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS realname_requests (
+  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id     uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  provider    text NOT NULL,
+  status      text NOT NULL DEFAULT 'pending'
+              CHECK (status IN ('pending','approved','rejected')),
+  reason      text,
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  handled_at  timestamptz
+);
+CREATE INDEX IF NOT EXISTS realname_pending_idx ON realname_requests (status, created_at);

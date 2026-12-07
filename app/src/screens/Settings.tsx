@@ -142,8 +142,11 @@ export default function Settings({ navigation }: RootProps<'Settings'>) {
   const [hideDistance, setHideDistance] = useState(false);
   const [personalized, setPersonalized] = useState(true);
   const [push, setPush] = useState(true);
+  const [sameCity, setSameCity] = useState(false);
+  const [city, setCity] = useState('未设置');
 
   const prefs = useResource(() => api.getPrefs(), []);
+  const meRes = useResource(() => api.getMe(), []);
   const [hydrated, setHydrated] = useState(false);
 
   useEffect(() => {
@@ -158,6 +161,7 @@ export default function Settings({ navigation }: RootProps<'Settings'>) {
     setHideDistance(p.hideDistance);
     setPersonalized(p.personalizedFeed);
     setPush(p.pushEnabled);
+    setSameCity(p.sameCityOnly);
     setHydrated(true);
   }, [prefs.data, hydrated]);
 
@@ -183,6 +187,7 @@ export default function Settings({ navigation }: RootProps<'Settings'>) {
       hideDistance,
       personalizedFeed: personalized,
       pushEnabled: push,
+      sameCityOnly: sameCity,
     });
     navigation.goBack();
   });
@@ -285,6 +290,11 @@ export default function Settings({ navigation }: RootProps<'Settings'>) {
           />
           <Row label="推送通知" right={<Switch value={push} onValueChange={setPush} {...switchProps} />} />
           <Row
+            label="同城交友"
+            hint="打开后只推荐同城的人，距离仍按网格计算"
+            right={<Switch value={sameCity} onValueChange={setSameCity} {...switchProps} />}
+          />
+          <Row
             label="照片可见范围"
             right={
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
@@ -309,6 +319,11 @@ export default function Settings({ navigation }: RootProps<'Settings'>) {
                 <ChevronRight size={15} color="#C4C4CF" />
               </View>
             }
+          />
+          <Row
+            label="所在城市"
+            hint="由定位或手动选择决定，用于同城推荐"
+            right={<Txt size={12.5} color={colors.ink3}>{meRes.data?.city ?? '未设置'}</Txt>}
           />
           <Row
             label={confirmDelete ? '确认注销？不可恢复' : '注销账号'}

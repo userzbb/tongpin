@@ -13,6 +13,8 @@ export type ModerationResult = {
 export interface ModerationProvider {
   readonly name: string;
   classify(text: string): Promise<ModerationResult>;
+  /** 图片审核：默认实现只做类型/大小校验，真实机审需接厂商 */
+  classifyImage(meta: { key: string; bytes: number }): Promise<ModerationResult>;
 }
 
 type Rule = {
@@ -33,6 +35,15 @@ const RULES: Rule[] = [
 
 class RuleModeration implements ModerationProvider {
   readonly name = 'rule-v1';
+
+  async classifyImage(meta: { key: string; bytes: number }): Promise<ModerationResult> {
+    if (meta.bytes > 8 * 1024 * 1024) return { verdict: 'block', labels: ['too_large'], score: 1 };
+    // 没有图片模型时进入人工队列；本地开发默认放行，便于自测
+    const strict = process.env.IMAGE_MODERATION === 'review';
+    return strict
+      ? { verdict: 'review', labels: ['no_image_model'], score: 0.5 }
+      : { verdict: 'pass', labels: ['no_image_model'], score: 0.1 };
+  }
 
   async classify(text: string): Promise<ModerationResult> {
     const labels: string[] = [];

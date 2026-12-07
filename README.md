@@ -45,6 +45,7 @@ cd db && npm i @electric-sql/pglite && node verify.mjs
 | [docs/api.md](docs/api.md) | 20 个端点、DTO、错误码、请求预算、服务端必须兜底的校验 |
 | [app/README.md](app/README.md) | 客户端结构、接口层、设计稿差异、验证记录 |
 | [server/README.md](server/README.md) | API 结构、环境变量、开发约定 |
+| [docs/geo.md](docs/geo.md) | 位置采集范围、距离算法与误差、同城筛选、为什么不做地图 |
 | [db/README.md](db/README.md) | 表结构约定、如何应用到真库 |
 
 ## 现状
@@ -59,6 +60,7 @@ cd db && npm i @electric-sql/pglite && node verify.mjs
 | 短信 | 抽象完成，开发用 console 适配器（控制台打印 + `devCode` 回传）；接阿里云/腾讯云只需在 `server/src/sms.ts` 加实现 |
 | 内容审核 | 完成：落库 `pending` → 规则引擎 → `approved` / `rejected`；硬违规返回 `422 CONTENT_BLOCKED` |
 | 举报 / 拉黑 | 完成：他人主页「…」→ 举报（资料造假/骚扰）/ 拉黑并解除匹配；拉黑后 feed、喜欢列表、会话全部过滤 |
+| 位置与同城 | 完成：前台一次性取坐标 → geohash(6) 落库（不存经纬度）→ 网格中心 haversine 算距离；同城开关、城市选择、隐藏距离、拒绝授权降级。见 `docs/geo.md` |
 | 深色模式 | 令牌已备，未接线 |
 | 实名认证 | 只有状态位，流程未做 |
 

@@ -164,6 +164,7 @@ function seed(): Store {
       photoVisibility: '仅匹配对象',
       personalizedFeed: true,
       pushEnabled: true,
+      sameCityOnly: false,
     },
     consents: {
       privacyVersion: '2026-11',
@@ -213,6 +214,12 @@ export function createMockApi(): Api {
 
     async deleteAccount() {
       await wait(200);
+    },
+
+    async updateLocation(payload) {
+      await wait(260);
+      store.me = { ...store.me, city: payload.city ?? store.me.city };
+      return { city: payload.city ?? store.me.city, district: payload.district ?? null, geoUpdatedAt: new Date().toISOString() };
     },
 
     async bootstrap() {
