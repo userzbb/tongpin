@@ -5,6 +5,9 @@ import { ChevronLeft, ChevronRight } from 'lucide-react-native';
 import { colors } from '../theme';
 import { Txt } from '../components/ui';
 import { api, useAction, useResource, type Prefs } from '../api';
+import { useNavigation } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import type { RootStackParamList } from '../navigation';
 import { Failure, Loading } from '../components/states';
 import type { RootProps } from '../navigation';
 
@@ -158,6 +161,12 @@ export default function Settings({ navigation }: RootProps<'Settings'>) {
     setHydrated(true);
   }, [prefs.data, hydrated]);
 
+  const nav = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
+  const logout = useAction(async () => {
+    await api.logout();
+    nav.reset({ index: 0, routes: [{ name: 'Login' }] });
+  });
+
   const save = useAction(async () => {
     await api.savePrefs({
       gender,
@@ -306,9 +315,9 @@ export default function Settings({ navigation }: RootProps<'Settings'>) {
       )}
 
       <View style={{ paddingHorizontal: 24, paddingBottom: 8 }}>
-        <Pressable style={styles.logout}>
+        <Pressable style={styles.logout} onPress={() => logout.run()} accessibilityRole="button">
           <Txt size={14} weight="500" color={colors.danger}>
-            退出登录
+            {logout.pending ? '正在退出' : '退出登录'}
           </Txt>
         </Pressable>
       </View>

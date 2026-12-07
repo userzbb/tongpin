@@ -11,6 +11,7 @@ export type User = {
   distanceKm: number;
   photo?: Photo;
   bio: string;
+  mbti: string;
   tags: string[];
   verified: boolean;
   /** 服务端算好的同频度，0–100 */

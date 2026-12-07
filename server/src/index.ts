@@ -1,18 +1,21 @@
 import { Hono, type Context } from 'hono';
-import type { StatusCode } from 'hono/utils/http-status';
+import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { serve } from '@hono/node-server';
 import { cors } from 'hono/cors';
 import { z } from 'zod';
-import { randomUUID } from 'node:crypto';
+import { randomInt } from 'node:crypto';
 import { one, query } from './db.ts';
 import { seed } from './seed.ts';
+import { consumeOtp, issueRefresh, otpCooldown, phoneHash, revokeRefresh, rotateRefresh, signAccess, storeOtp, verifyAccess } from './auth.ts';
+import { isProduction, smsProvider } from './sms.ts';
+import { moderationProvider } from './moderation.ts';
 
 await seed();
 
 const ME = '00000000-0000-4000-8000-000000000001';
 const PRIVACY_VERSION = '2026-11';
 
-const tokens = new Map<string, string>();
+const OTP_CODE_TTL_NOTE = '5 分钟内有效，最多尝试 5 次';
 
 type UserRow = {
   id: string;
@@ -43,6 +46,7 @@ const toUser = (row: UserRow) => ({
   id: row.id,
   name: row.nickname,
   age: ageOf(row.birthday),
+  mbti: row.mbti ?? '',
   city: row.city ?? '',
   distanceKm: Math.round(((row.distance_m ?? 0) / 1000) * 10) / 10,
   photo: row.avatar_url,
@@ -101,38 +105,97 @@ app.use('*', cors({ origin: '*' }));
 const errorCode = (err: unknown): string =>
   typeof err === 'object' && err !== null && 'code' in err && typeof err.code === 'string' ? err.code : 'INTERNAL';
 
+const STATUS_BY_CODE: Record<string, ContentfulStatusCode> = {
+  UNAUTHORIZED: 401,
+  FORBIDDEN: 403,
+  UNDERAGE: 403,
+  NEED_VERIFY: 403,
+  NOT_FOUND: 404,
+  CONFLICT: 409,
+  CONTENT_BLOCKED: 422,
+  TOO_MANY_REQUESTS: 429,
+  BAD_CODE: 400,
+  BAD_REQUEST: 400,
+};
+
 app.onError((err, c) => {
   const code = errorCode(err);
-  const status: StatusCode = code === 'UNDERAGE' ? 403 : code === 'NOT_FOUND' ? 404 : 400;
+  const status = STATUS_BY_CODE[code] ?? 500;
   return c.json({ code, message: err.message }, status);
 });
 
 const authed = async (c: Context) => {
   const header = c.req.header('authorization') ?? '';
-  const token = header.replace(/^Bearer\s+/i, '');
-  const userId = tokens.get(token);
-  if (!userId) throw Object.assign(new Error('未登录'), { code: 'UNAUTHORIZED' });
-  return userId;
+  const claims = verifyAccess(header.replace(/^Bearer\s+/i, ''));
+  if (!claims) throw Object.assign(new Error('登录已失效，请重新登录'), { code: 'UNAUTHORIZED' });
+  return claims.sub;
 };
 
 const fail = (code: string, message: string) => Object.assign(new Error(message), { code });
 
 // ---------- auth ----------
 
+const BAD_CODE_HINT = '验证码不正确或已过期';
+
 app.post('/v1/auth/sms/code', async (c) => {
   const { phone } = z.object({ phone: z.string().regex(/^1\d{10}$/) }).parse(await c.req.json());
-  console.log('sms code ->', phone);
-  return c.json({ sent: true });
+  const hash = phoneHash(phone);
+
+  const wait = await otpCooldown(hash);
+  if (wait > 0) {
+    c.header('Retry-After', String(wait));
+    throw Object.assign(new Error(`请 ${wait} 秒后再试`), { code: 'TOO_MANY_REQUESTS' });
+  }
+
+  const code = isProduction() ? String(randomInt(100000, 999999)) : '123456';
+  await storeOtp(hash, code);
+  await smsProvider().send(phone, code);
+
+  // 开发环境把码回给前端，方便自动化；生产绝不返回
+  return c.json({ sent: true, ...(isProduction() ? {} : { devCode: code, note: OTP_CODE_TTL_NOTE }) });
 });
 
 app.post('/v1/auth/sms/verify', async (c) => {
-  const body = z.object({ phone: z.string(), code: z.string() }).parse(await c.req.json());
-  if (body.code !== '123456') throw fail('BAD_CODE', '验证码不正确');
-  const exists = await one<{ id: string }>('select id from users where id = $1::uuid', [ME]);
-  if (!exists) throw fail('NOT_FOUND', '演示账号不存在，请先运行 seed');
-  const token = randomUUID();
-  tokens.set(token, ME);
-  return c.json({ token, isNewUser: false });
+  const body = z.object({ phone: z.string(), code: z.string().length(6), deviceId: z.string().optional() }).parse(await c.req.json());
+  const hash = phoneHash(body.phone);
+
+  const result = await consumeOtp(hash, body.code);
+  if (result === 'expired') throw fail('BAD_CODE', '验证码已过期，请重新获取');
+  if (result === 'too_many') throw fail('TOO_MANY_REQUESTS', '尝试次数过多，请重新获取验证码');
+  if (result !== 'ok') throw fail('BAD_CODE', BAD_CODE_HINT);
+
+  let user = await one<{ id: string }>('select id from users where phone_hash = decode($1,\'hex\')', [hash]);
+  const isNewUser = !user;
+  if (!user) {
+    // 新号即注册：先建最小档案，生日在同意页补填（18+ 由那一步把关）
+    user = await one<{ id: string }>(
+      `insert into users (phone_hash, phone_masked, nickname, birthday, gender, seeking, status)
+       values (decode($1,'hex'), $2, $3, '2000-01-01', 'other', 'all', 'active')
+       returning id`,
+      [hash, `1${body.phone.slice(1, 3)}****${body.phone.slice(-4)}`, `用户${body.phone.slice(-4)}`],
+    );
+    if (user) await query('insert into user_prefs (user_id) values ($1::uuid) on conflict do nothing', [user.id]);
+  }
+  if (!user) throw fail('INTERNAL', '注册失败');
+
+  return c.json({
+    accessToken: signAccess(user.id),
+    refreshToken: await issueRefresh(user.id, body.deviceId ?? null),
+    isNewUser,
+  });
+});
+
+app.post('/v1/auth/refresh', async (c) => {
+  const { refreshToken } = z.object({ refreshToken: z.string() }).parse(await c.req.json());
+  const rotated = await rotateRefresh(refreshToken);
+  if (!rotated) throw Object.assign(new Error('登录已失效，请重新登录'), { code: 'UNAUTHORIZED' });
+  return c.json({ accessToken: signAccess(rotated.userId), refreshToken: rotated.refreshToken });
+});
+
+app.post('/v1/auth/logout', async (c) => {
+  const { refreshToken } = z.object({ refreshToken: z.string() }).parse(await c.req.json());
+  await revokeRefresh(refreshToken);
+  return c.body(null, 204);
 });
 
 // ---------- me ----------
@@ -261,6 +324,9 @@ app.post('/v1/me/consents', async (c) => {
   const age = ageOf(body.birthday);
   if (age < 18) throw fail('UNDERAGE', '未满 18 周岁不能注册');
 
+  const already = await one('select 1 from consents where user_id = $1::uuid', [me]);
+  if (already) throw fail('CONFLICT', '生日已锁定，不可修改');
+
   await query('update users set birthday = $2 where id = $1::uuid', [me, body.birthday]);
   await query(
     `insert into consents (user_id, privacy_version, ip) values ($1::uuid,$2,'0.0.0.0'::inet)
@@ -338,8 +404,11 @@ app.post('/v1/passes', async (c) => {
 app.get('/v1/likes/received', async (c) => {
   const me = await authed(c);
   const rows = await query<{ id: string; kind: string; created_at: string; peer_id: string }>(
-    `select id::text, kind, created_at, from_user as peer_id from likes
-      where to_user = $1::uuid order by created_at desc`,
+    `select l.id::text, l.kind, l.created_at, l.from_user as peer_id from likes l
+      where l.to_user = $1::uuid
+        and not exists (select 1 from blocks b where b.blocker_id = $1::uuid and b.blocked_id = l.from_user)
+        and not exists (select 1 from blocks b where b.blocker_id = l.from_user and b.blocked_id = $1::uuid)
+      order by l.created_at desc`,
     [me],
   );
   // 非会员只给 2 个身份，其余锁卡（会员态由付费服务决定，这里先固定）
@@ -446,26 +515,41 @@ app.post('/v1/matches/:id/messages', async (c) => {
   ]);
   if (!match) throw fail('NOT_FOUND', '会话不存在');
 
-  // 机审：真实实现是异步，这里同步放行并记录
-  await query(
-    `insert into moderation_results (target_kind, target_id, provider, verdict) values ('message', $1, 'stub', 'pass')`,
-    [matchId],
-  );
+  // 落库即 pending：审核通过前对方看不到
   const row = await one<{ id: string; created_at: string }>(
-    `insert into messages (match_id, sender_id, kind, body, review_state) values ($1::uuid,$2::uuid,'text',$3,'approved')
+    `insert into messages (match_id, sender_id, kind, body, review_state)
+     values ($1::uuid,$2::uuid,'text',$3,'pending')
      returning id::text, created_at`,
     [matchId, me, body.text],
   );
+  if (!row) throw fail('INTERNAL', '发送失败');
+
+  const provider = moderationProvider();
+  const verdict = await provider.classify(body.text);
+  await query(
+    `insert into moderation_results (target_kind, target_id, provider, verdict, score, labels)
+     values ('message', $1, $2, $3, $4, $5::jsonb)`,
+    [row.id, provider.name, verdict.verdict, verdict.score, JSON.stringify(verdict.labels)],
+  );
+
+  if (verdict.verdict === 'block') {
+    await query("update messages set review_state = 'rejected' where id = $1::uuid", [row.id]);
+    throw Object.assign(new Error('内容包含违规信息，已拦截'), { code: 'CONTENT_BLOCKED' });
+  }
+  if (verdict.verdict === 'pass') {
+    await query("update messages set review_state = 'approved' where id = $1::uuid", [row.id]);
+  }
   await query('update matches set last_message_at = now() where id = $1::uuid', [matchId]);
 
   return c.json({
-    id: row?.id,
+    id: row.id,
     matchId,
     mine: true,
     kind: 'text',
     text: body.text,
-    createdAt: new Date(row?.created_at ?? Date.now()).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
-    status: 'sent',
+    createdAt: new Date(row.created_at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
+    status: verdict.verdict === 'pass' ? 'sent' : 'pending',
+    moderated: verdict.verdict,
   });
 });
 

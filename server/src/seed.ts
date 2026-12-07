@@ -1,6 +1,10 @@
+import { createHash } from 'node:crypto';
 import { ensureSchema, query } from './db.ts';
 
 const UUID = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+
+const phoneOf = (key: number) => (key === 1 ? '13800138000' : `1390000${String(key).padStart(4, '0')}`);
+const hashOf = (phone: string) => createHash('sha256').update(phone).digest('hex');
 
 const photo = (pexelsId: number) =>
   `https://images.pexels.com/photos/${pexelsId}/pexels-photo-${pexelsId}.jpeg?auto=compress&cs=tinysrgb&w=1000&h=1250&fit=crop`;
@@ -28,7 +32,7 @@ const users: SeedUser[] = [
   { key: 7, name: '乔木', birthday: '2001-04-30', gender: 'male', city: '海淀区', job: '前端', mbti: 'ENTP', bio: '白天写代码，晚上滑板。刚学会 ollie。', pexels: 34970891, tags: ['滑板', '主机游戏'] },
 ];
 
-const scores: Array<[number, number, number, number]> = [
+const scores: Array<[number, number, number]> = [
   [2, 92, 3200],
   [3, 88, 8600],
   [4, 81, 5100],
@@ -62,9 +66,21 @@ export async function seed(): Promise<void> {
     await query(
       `insert into users (id, phone_hash, phone_masked, nickname, birthday, gender, seeking,
                           city, job, mbti, bio, avatar_url, verified_at, geohash_500m)
-       values ($1::uuid, decode(md5($1::text),'hex'), $2, $3, $4, $5, 'all', $6, $7, $8, $9, $10, now(), 'wx4g0')
+       values ($1::uuid, decode($2,'hex'), $3, $4, $5, $6, 'all', $7, $8, $9, $10, $11, now(), 'wx4g0')
        on conflict (id) do nothing`,
-      [UUID(u.key), `138****${1000 + u.key}`, u.name, u.birthday, u.gender, u.city, u.job, u.mbti, u.bio, photo(u.pexels)],
+      [
+        UUID(u.key),
+        hashOf(phoneOf(u.key)),
+        `${phoneOf(u.key).slice(0, 3)}****${phoneOf(u.key).slice(-4)}`,
+        u.name,
+        u.birthday,
+        u.gender,
+        u.city,
+        u.job,
+        u.mbti,
+        u.bio,
+        photo(u.pexels),
+      ],
     );
     for (const tag of u.tags) {
       await query('insert into user_interests (user_id, tag) values ($1::uuid,$2) on conflict do nothing', [UUID(u.key), tag]);

@@ -1,11 +1,11 @@
-import React from 'react';
-import { Image, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import React, { useState } from 'react';
+import { Image, Modal, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { BadgeCheck, ChevronLeft, Ellipsis, HeartHandshake, MapPin, MessageCircle, Play } from 'lucide-react-native';
 import { colors, gradients, radius } from '../theme';
 import { GradientButton, Txt } from '../components/ui';
-import { api, useResource } from '../api';
+import { api, useAction, useResource } from '../api';
 import { Failure, Loading } from '../components/states';
 import type { RootProps } from '../navigation';
 
@@ -15,6 +15,20 @@ export default function Profile({ navigation, route }: RootProps<'Profile'>) {
   const { id } = route.params;
   const personRes = useResource(() => api.getUser(id), [id]);
   const person = personRes.data;
+  const [sheet, setSheet] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const report = useAction(async (reason: string) => {
+    await api.report(id, reason);
+    setSheet(false);
+    setNotice('已提交举报，我们会在 24 小时内处理');
+  });
+
+  const block = useAction(async () => {
+    await api.block(id);
+    setSheet(false);
+    navigation.goBack();
+  });
 
   if (personRes.loading) {
     return (
@@ -31,7 +45,7 @@ export default function Profile({ navigation, route }: RootProps<'Profile'>) {
     );
   }
 
-  const allTags = [...person.tags, '爵士乐', '摄影'].slice(0, 5);
+  const allTags = person.tags;
 
   return (
     <View style={styles.root}>
@@ -56,7 +70,7 @@ export default function Profile({ navigation, route }: RootProps<'Profile'>) {
             <Pressable style={styles.circleBtn} onPress={() => navigation.goBack()} accessibilityLabel="返回">
               <ChevronLeft size={20} color="#FFFFFF" />
             </Pressable>
-            <Pressable style={styles.circleBtn} accessibilityLabel="更多">
+            <Pressable style={styles.circleBtn} accessibilityRole="button" accessibilityLabel="更多" onPress={() => setSheet(true)}>
               <Ellipsis size={20} color="#FFFFFF" />
             </Pressable>
           </SafeAreaView>
@@ -93,7 +107,7 @@ export default function Profile({ navigation, route }: RootProps<'Profile'>) {
             {[
               [`${person.matchPct}%`, '同频度'],
               [`${person.distanceKm}km`, '距离'],
-              ['INFP', '性格'],
+              [person.mbti || '—', '性格'],
             ].map(([value, label]) => (
               <View key={label} style={styles.stat}>
                 <Txt size={14} weight="700">
@@ -150,6 +164,40 @@ export default function Profile({ navigation, route }: RootProps<'Profile'>) {
           </View>
         </View>
       </ScrollView>
+
+      {notice ? (
+        <View style={styles.notice}>
+          <Txt size={12} color={colors.ink}>
+            {notice}
+          </Txt>
+        </View>
+      ) : null}
+
+      <Modal transparent visible={sheet} animationType="fade" onRequestClose={() => setSheet(false)}>
+        <Pressable style={styles.sheetBackdrop} onPress={() => setSheet(false)}>
+          <View style={styles.actionsSheet}>
+            <Txt size={12} color={colors.ink3} style={{ paddingHorizontal: 16, paddingBottom: 8 }}>
+              对 {person.name} 的操作
+            </Txt>
+            <Pressable style={styles.sheetItem} accessibilityRole="button" onPress={() => report.run('fake_profile')}>
+              <Txt size={14}>举报：资料造假</Txt>
+            </Pressable>
+            <Pressable style={styles.sheetItem} accessibilityRole="button" onPress={() => report.run('harassment')}>
+              <Txt size={14}>举报：骚扰</Txt>
+            </Pressable>
+            <Pressable style={styles.sheetItem} accessibilityRole="button" onPress={() => block.run()}>
+              <Txt size={14} color={colors.danger}>
+                拉黑并解除匹配
+              </Txt>
+            </Pressable>
+            <Pressable style={[styles.sheetItem, { borderBottomWidth: 0 }]} accessibilityRole="button" onPress={() => setSheet(false)}>
+              <Txt size={14} color={colors.ink3}>
+                取消
+              </Txt>
+            </Pressable>
+          </View>
+        </Pressable>
+      </Modal>
 
       <SafeAreaView edges={['bottom']} style={styles.actionBar}>
         <View style={styles.actionDivider} />
@@ -253,6 +301,25 @@ const styles = StyleSheet.create({
   },
   waveform: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 3 },
   waveBar: { width: 3, borderRadius: 1.5, backgroundColor: '#CFCFDA' },
+  notice: {
+    position: 'absolute',
+    left: 24,
+    right: 24,
+    bottom: 150,
+    padding: 12,
+    borderRadius: 14,
+    backgroundColor: colors.surface,
+    alignItems: 'center',
+  },
+  sheetBackdrop: { flex: 1, backgroundColor: 'rgba(17,17,25,0.55)', justifyContent: 'flex-end' },
+  actionsSheet: {
+    backgroundColor: colors.page,
+    borderTopLeftRadius: 22,
+    borderTopRightRadius: 22,
+    paddingTop: 16,
+    paddingBottom: 28,
+  },
+  sheetItem: { paddingHorizontal: 16, paddingVertical: 15, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.line },
   actionBar: { backgroundColor: colors.page },
   actionDivider: { height: StyleSheet.hairlineWidth, backgroundColor: colors.line },
   actionRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 24, paddingTop: 12 },

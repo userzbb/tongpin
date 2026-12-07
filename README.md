@@ -55,9 +55,10 @@ cd db && npm i @electric-sql/pglite && node verify.mjs
 | RN 客户端 10 屏 + 全交互 | 已完成，走接口层，不写死数据 |
 | API 20 端点 + Zod 校验 | 已完成，开发期 PGlite 内存库 |
 | 数据库结构 | 已完成，`schema.sql` 在真 Postgres 16 上验证通过 |
-| 鉴权 | **未完成**：固定验证码 + 内存 token；`otp_codes`、`refresh_tokens` 表已建，JWT 与短信服务待接 |
-| 内容审核 | **未完成**：`moderation_results` 表在，机审写入是占位 |
-| 举报 / 拉黑 | 接口与表已就绪，App 侧入口未做 |
+| 鉴权 | 完成：`/auth/sms/code`（60s 冷却、5 分钟有效、5 次尝试）→ `/auth/sms/verify` → JWT(2h) + refresh(30d，轮换)；客户端 AsyncStorage 持久化、401 自动刷新 |
+| 短信 | 抽象完成，开发用 console 适配器（控制台打印 + `devCode` 回传）；接阿里云/腾讯云只需在 `server/src/sms.ts` 加实现 |
+| 内容审核 | 完成：落库 `pending` → 规则引擎 → `approved` / `rejected`；硬违规返回 `422 CONTENT_BLOCKED` |
+| 举报 / 拉黑 | 完成：他人主页「…」→ 举报（资料造假/骚扰）/ 拉黑并解除匹配；拉黑后 feed、喜欢列表、会话全部过滤 |
 | 深色模式 | 令牌已备，未接线 |
 | 实名认证 | 只有状态位，流程未做 |
 

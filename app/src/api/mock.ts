@@ -26,6 +26,7 @@ function makeUsers(): Record<string, User> {
     'u-lin': {
       ...base,
       id: 'u-lin',
+      mbti: 'INFJ',
       name: '林知夏',
       age: 26,
       city: '朝阳区',
@@ -38,6 +39,7 @@ function makeUsers(): Record<string, User> {
     'u-su': {
       ...base,
       id: 'u-su',
+      mbti: 'ENFP',
       name: '苏晚',
       age: 24,
       city: '海淀区',
@@ -50,6 +52,7 @@ function makeUsers(): Record<string, User> {
     'u-zhou': {
       ...base,
       id: 'u-zhou',
+      mbti: 'ISFP',
       name: '周予安',
       age: 29,
       city: '东城区',
@@ -63,6 +66,7 @@ function makeUsers(): Record<string, User> {
     'u-chen': {
       ...base,
       id: 'u-chen',
+      mbti: 'ISTJ',
       name: '陈屿',
       age: 31,
       city: '西城区',
@@ -75,6 +79,7 @@ function makeUsers(): Record<string, User> {
     'u-li': {
       ...base,
       id: 'u-li',
+      mbti: 'ESFJ',
       name: '黎莓',
       age: 27,
       city: '朝阳区',
@@ -87,6 +92,7 @@ function makeUsers(): Record<string, User> {
     'u-qiao': {
       ...base,
       id: 'u-qiao',
+      mbti: 'ENTP',
       name: '乔木',
       age: 25,
       city: '海淀区',
@@ -192,12 +198,17 @@ export function createMockApi(): Api {
     async requestCode(phone) {
       await wait(350);
       if (!/^1\d{10}$/.test(phone)) throw { code: 'BAD_PHONE', message: '手机号格式不正确' };
+      return { sent: true, devCode: '123456' };
     },
 
-    async verifyCode(phone, code) {
+    async verifyCode(_phone, code) {
       await wait(400);
       if (code !== '123456') throw { code: 'BAD_CODE', message: '验证码不正确' };
-      return { token: `dev.${phone}` };
+      return { isNewUser: false };
+    },
+
+    async logout() {
+      await wait(80);
     },
 
     async bootstrap() {

@@ -38,6 +38,7 @@ export default function Chat({ navigation, route }: RootProps<'Chat'>) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
 
   useEffect(() => {
     if (match.data) setMessages(match.data.messages);
@@ -48,9 +49,13 @@ export default function Chat({ navigation, route }: RootProps<'Chat'>) {
     if (!text || sending) return;
     setDraft('');
     setSending(true);
+    setSendError(null);
     try {
       const message = await api.sendMessage(matchId, text);
       setMessages((prev) => [...prev, message]);
+    } catch (e) {
+      setSendError(e instanceof Error ? e.message : '发送失败，请重试');
+      setDraft(text);
     } finally {
       setSending(false);
     }
@@ -200,6 +205,11 @@ export default function Chat({ navigation, route }: RootProps<'Chat'>) {
 
         <View style={[styles.composer, { paddingBottom: Math.max(insets.bottom, 8) }]}>
           <View style={styles.composerDivider} />
+          {sendError ? (
+            <Txt size={11} color={colors.danger} style={{ paddingHorizontal: 16, paddingTop: 8 }}>
+              {sendError}
+            </Txt>
+          ) : null}
           <View style={styles.composerRow}>
             <Plus size={22} color={colors.ink2} />
             <View style={styles.inputWrap}>

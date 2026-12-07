@@ -17,16 +17,17 @@ export default function Login({ navigation }: RootProps<'Login'>) {
   const [code, setCode] = useState('');
   const [sent, setSent] = useState(false);
 
-  const requestCode = useAction(async () => {
-    await api.requestCode(phone);
-    return true;
-  });
+  const requestCode = useAction(() => api.requestCode(phone));
   const verifyCode = useAction(async () => api.verifyCode(phone, code));
 
   const submit = async () => {
     if (!agreed) setAgreed(true);
     if (!sent) {
-      if (await requestCode.run()) setSent(true);
+      const res = await requestCode.run();
+      if (res?.sent) {
+        setSent(true);
+        if (res.devCode) setCode(res.devCode);
+      }
       return;
     }
     if (await verifyCode.run()) navigation.navigate('Consent');
@@ -114,7 +115,9 @@ export default function Login({ navigation }: RootProps<'Login'>) {
         />
 
         <Txt size={11} color={colors.ink3} style={{ textAlign: 'center' }}>
-          {sent ? '验证码已发送，测试环境固定为 123456' : '获取验证码即表示你已阅读并同意下方协议'}
+          {sent
+            ? `验证码已发送${code ? `（开发码 ${code}）` : ''}，5 分钟内有效`
+            : '获取验证码即表示你已阅读并同意下方协议'}
         </Txt>
 
         <View style={styles.orRow}>

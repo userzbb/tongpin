@@ -19,10 +19,12 @@ export type { ApiError };
  * 换真后端时只实现这个接口，页面不用改。
  */
 export interface Api {
-  /** 1. POST /auth/sms/code */
-  requestCode(phone: string): Promise<void>;
-  /** 2. POST /auth/sms/verify */
-  verifyCode(phone: string, code: string): Promise<{ token: string }>;
+  /** 1. POST /auth/sms/code —— 开发环境会带回 devCode */
+  requestCode(phone: string): Promise<{ sent: boolean; devCode?: string }>;
+  /** 2. POST /auth/sms/verify —— 内部保存 access/refresh token */
+  verifyCode(phone: string, code: string): Promise<{ isNewUser: boolean }>;
+  /** POST /auth/logout */
+  logout(): Promise<void>;
   /** 3. GET /bootstrap —— 冷启动合并请求 */
   bootstrap(): Promise<Bootstrap>;
   /** 4. GET /me */

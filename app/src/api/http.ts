@@ -1,4 +1,5 @@
 import type { Photo, User, ChatMessage, Conversation, ReceivedLike, Me, Prefs, Consents, FeedPage } from './types';
+import { clearTokens, loadTokens, refreshTokenValue, saveTokens, type TokenPair } from './tokens';
 import type { Api } from './contract';
 
 type RawUser = Omit<User, 'photo'> & { photo: string | null };
@@ -24,22 +25,58 @@ export class HttpError extends Error {
 
 /** 与 mock 实现同一接口；页面不知道数据来自哪。 */
 export function createHttpApi(baseUrl: string): Api {
-  let token: string | null = null;
+  let refreshing: Promise<TokenPair | null> | null = null;
 
-  async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  async function send<T>(path: string, init: RequestInit, accessToken: string | null): Promise<{ status: number; body: unknown }> {
     const res = await fetch(`${baseUrl}${path}`, {
       ...init,
       headers: {
         'content-type': 'application/json',
-        ...(token ? { authorization: `Bearer ${token}` } : {}),
+        ...(accessToken ? { authorization: `Bearer ${accessToken}` } : {}),
         ...(init.headers ?? {}),
       },
     });
-    if (res.status === 204) return undefined as T;
+    if (res.status === 204) return { status: 204, body: null };
     const body = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      const code = typeof body === 'object' && body && 'code' in body ? String(body.code) : `HTTP_${res.status}`;
+    return { status: res.status, body };
+  }
+
+  /** 401 时用 refreshToken 换一次新 token 并重放 */
+  async function refreshOnce(): Promise<TokenPair | null> {
+    refreshing ??= (async () => {
+      const refreshToken = await refreshTokenValue();
+      if (!refreshToken) return null;
+      const { status, body } = await send<{ accessToken: string; refreshToken: string }>(
+        '/auth/refresh',
+        { method: 'POST', body: JSON.stringify({ refreshToken }) },
+        null,
+      );
+      if (status !== 200) {
+        await clearTokens();
+        return null;
+      }
+      const pair = body as TokenPair;
+      await saveTokens(pair);
+      return pair;
+    })().finally(() => {
+      refreshing = null;
+    });
+    return refreshing;
+  }
+
+  async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    const tokens = await loadTokens();
+    let { status, body } = await send<T>(path, init, tokens?.accessToken ?? null);
+
+    if (status === 401 && tokens?.refreshToken) {
+      const fresh = await refreshOnce();
+      if (fresh) ({ status, body } = await send<T>(path, init, fresh.accessToken));
+    }
+
+    if (status < 200 || status >= 300) {
+      const code = typeof body === 'object' && body && 'code' in body ? String(body.code) : `HTTP_${status}`;
       const message = typeof body === 'object' && body && 'message' in body ? String(body.message) : '请求失败';
+      if (status === 401) await clearTokens();
       throw new HttpError(code, message);
     }
     return body as T;
@@ -47,16 +84,27 @@ export function createHttpApi(baseUrl: string): Api {
 
   return {
     async requestCode(phone) {
-      await request('/auth/sms/code', { method: 'POST', body: JSON.stringify({ phone }) });
+      return request<{ sent: boolean; devCode?: string }>('/auth/sms/code', {
+        method: 'POST',
+        body: JSON.stringify({ phone }),
+      });
     },
 
     async verifyCode(phone, code) {
-      const res = await request<{ token: string }>('/auth/sms/verify', {
+      const res = await request<{ accessToken: string; refreshToken: string; isNewUser: boolean }>('/auth/sms/verify', {
         method: 'POST',
         body: JSON.stringify({ phone, code }),
       });
-      token = res.token;
-      return res;
+      await saveTokens({ accessToken: res.accessToken, refreshToken: res.refreshToken });
+      return { isNewUser: res.isNewUser };
+    },
+
+    async logout() {
+      const refreshToken = await refreshTokenValue();
+      if (refreshToken) {
+        await send('/auth/logout', { method: 'POST', body: JSON.stringify({ refreshToken }) }, null);
+      }
+      await clearTokens();
     },
 
     async bootstrap() {

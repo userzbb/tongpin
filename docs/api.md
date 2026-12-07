@@ -34,7 +34,7 @@
 | 422 | `CONTENT_BLOCKED` | 机审拦截（预留） |
 | 429 | `TOO_MANY_REQUESTS` | 超过频控，`Retry-After` 给出等待秒数 |
 
-### 1.2 鉴权流程（`otp_codes` / `refresh_tokens` 表已建，JWT 代码待接）
+### 1.2 鉴权流程（已实现：`server/src/auth.ts`）
 
 ```
 POST /auth/sms/code   { phone }
@@ -53,7 +53,7 @@ POST /auth/logout     { refreshToken }
 
 客户端在 401 时用 refreshToken 换新一次并重放原请求；refresh 也失效则回登录页。
 
-### 1.3 频控（待实现，数值先定）
+### 1.3 频控（发码冷却已实现，其余待接）
 
 | 接口 | 限制 |
 |---|---|
