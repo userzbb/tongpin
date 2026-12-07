@@ -31,7 +31,8 @@ schema 来自 `../db/schema.sql`，服务端只读这一份，不维护第二份
 
 - 验证码固定 `123456`，`POST /auth/sms/code` 不发真实短信（控制台打印）。
 - token 存在进程内存的 `Map` 里，重启即失效。
-- 数据随进程销毁：`npm start` 会重新 seed。
+- 数据落在 `.pgdata/`，重启不丢；`rm -rf .pgdata` 重置为种子数据。
+- 首次启动建表并写 `_schema_version`，之后不再重复执行 DDL。
 
 ## 已完成 vs 待补
 
