@@ -61,4 +61,6 @@ export interface Api {
   report(userId: string, reason: string): Promise<void>;
   /** 19. POST /blocks */
   block(userId: string): Promise<void>;
+  /** 20. POST /me/delete —— 注销账号，服务端擦除资料并吊销所有会话 */
+  deleteAccount(): Promise<void>;
 }

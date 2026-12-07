@@ -106,7 +106,7 @@ export default function Profile({ navigation, route }: RootProps<'Profile'>) {
           <View style={styles.stats}>
             {[
               [`${person.matchPct}%`, '同频度'],
-              [`${person.distanceKm}km`, '距离'],
+              [person.distanceKm != null ? `${person.distanceKm}km` : '隐藏', '距离'],
               [person.mbti || '—', '性格'],
             ].map(([value, label]) => (
               <View key={label} style={styles.stat}>

@@ -211,6 +211,10 @@ export function createMockApi(): Api {
       await wait(80);
     },
 
+    async deleteAccount() {
+      await wait(200);
+    },
+
     async bootstrap() {
       await wait(280);
       return {

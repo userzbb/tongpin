@@ -103,10 +103,10 @@ export default function Discover({ navigation }: TabProps<'Discover'>) {
           >
             <SlidersHorizontal size={22} color={colors.ink} />
           </Pressable>
-          <View>
+          <Pressable onPress={() => navigation.navigate('Messages')} hitSlop={10} accessibilityRole="button" accessibilityLabel="消息">
             <Bell size={22} color={colors.ink} />
             <View style={styles.bellDot} />
-          </View>
+          </Pressable>
         </View>
       </View>
 
@@ -177,7 +177,8 @@ export default function Discover({ navigation }: TabProps<'Discover'>) {
                 <View style={styles.metaRow}>
                   <MapPin size={12} color="rgba(255,255,255,0.75)" />
                   <Txt size={12} color="rgba(255,255,255,0.75)">
-                    {person.city} · {person.distanceKm}km
+                    {person.city}
+                    {person.distanceKm != null ? ` · ${person.distanceKm}km` : ' · 距离隐藏'}
                   </Txt>
                   <View style={styles.dot} />
                   <Txt size={12} color="rgba(255,255,255,0.75)">

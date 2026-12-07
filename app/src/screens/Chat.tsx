@@ -83,7 +83,8 @@ export default function Chat({ navigation, route }: RootProps<'Chat'>) {
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
                 <View style={styles.onlineDot} />
                 <Txt size={10} color={colors.ink3}>
-                  {her?.online ? '在线' : '离线'} · {her?.distanceKm ?? 0}km
+                  {her?.online ? '在线' : '离线'}
+                  {her?.distanceKm != null ? ` · ${her.distanceKm}km` : ''}
                 </Txt>
               </View>
             </View>

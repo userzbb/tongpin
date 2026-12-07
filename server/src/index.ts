@@ -42,13 +42,13 @@ const ageOf = (birthday: string) => {
   return years;
 };
 
-const toUser = (row: UserRow) => ({
+const toUser = (row: UserRow, hideDistance = false) => ({
   id: row.id,
   name: row.nickname,
   age: ageOf(row.birthday),
   mbti: row.mbti ?? '',
   city: row.city ?? '',
-  distanceKm: Math.round(((row.distance_m ?? 0) / 1000) * 10) / 10,
+  ...(hideDistance ? {} : { distanceKm: Math.round(((row.distance_m ?? 0) / 1000) * 10) / 10 }),
   photo: row.avatar_url,
   bio: row.bio ?? '',
   tags: row.tags ?? [],
@@ -63,13 +63,45 @@ const USER_SELECT = `
          coalesce((select array_agg(tag order by tag) from user_interests i where i.user_id = u.id), '{}') as tags
     from users u`;
 
+type ViewerPrefs = {
+  seeking: 'male' | 'female' | 'all';
+  ageMin: number;
+  ageMax: number;
+  distanceKm: number;
+  verifiedOnly: boolean;
+  hideDistance: boolean;
+  personalized: boolean;
+};
+
+async function prefsOf(viewer: string): Promise<ViewerPrefs> {
+  const row = await one<{
+    seeking: string; age_min: number; age_max: number; distance_km: number;
+    verified_only: boolean; hide_distance: boolean; personalized_feed: boolean;
+  }>(
+    `select u.seeking, p.age_min, p.age_max, p.distance_km, p.verified_only, p.hide_distance, p.personalized_feed
+       from users u join user_prefs p on p.user_id = u.id where u.id = $1::uuid`,
+    [viewer],
+  );
+  return {
+    seeking: (row?.seeking as ViewerPrefs['seeking']) ?? 'all',
+    ageMin: row?.age_min ?? 18,
+    ageMax: row?.age_max ?? 80,
+    distanceKm: row?.distance_km ?? 100,
+    verifiedOnly: row?.verified_only ?? false,
+    hideDistance: row?.hide_distance ?? false,
+    personalized: row?.personalized_feed ?? true,
+  };
+}
+
 async function userWithScore(viewer: string, peer: string) {
   const row = await one<UserRow>(
     `select sub.*, s.score, s.distance_m from (${USER_SELECT} where u.id = $1::uuid) sub
        left join feed_scores s on s.user_id = $2::uuid and s.peer_id = sub.id`,
     [peer, viewer],
   );
-  return row ? toUser(row) : null;
+  if (!row) return null;
+  const prefs = await prefsOf(viewer);
+  return toUser(row, prefs.hideDistance);
 }
 
 async function meDto(userId: string) {
@@ -340,18 +372,30 @@ app.post('/v1/me/consents', async (c) => {
 
 async function feedPage(viewer: string, cursor: string | null) {
   const offset = cursor ? Number(cursor) : 0;
+  const prefs = await prefsOf(viewer);
+  const order = prefs.personalized
+    ? 's.score desc, s.distance_m asc'
+    : 'u.last_seen_at desc';
+
   const rows = await query<UserRow>(
     `select sub.*, s.score, s.distance_m
-       from (${USER_SELECT} where u.id <> $1::uuid and u.status = 'active') sub
+       from (${USER_SELECT}
+              where u.id <> $1::uuid
+                and u.status = 'active'
+                and u.deleted_at is null
+                and ($3::text = 'all' or u.gender = $3::text)
+                and date_part('year', age(u.birthday)) between $4 and $5
+                and ($6::boolean = false or u.verified_at is not null)) sub
        join feed_scores s on s.user_id = $1::uuid and s.peer_id = sub.id
-      where not exists (select 1 from likes l where l.from_user = $1::uuid and l.to_user = sub.id)
+      where s.distance_m <= $7 * 1000
+        and not exists (select 1 from likes l where l.from_user = $1::uuid and l.to_user = sub.id)
         and not exists (select 1 from passes p where p.from_user = $1::uuid and p.to_user = sub.id)
         and not exists (select 1 from blocks b where b.blocker_id = $1::uuid and b.blocked_id = sub.id)
-      order by s.score desc, s.distance_m asc
+      order by ${order}
       limit 10 offset $2`,
-    [viewer, offset],
+    [viewer, offset, prefs.seeking, prefs.ageMin, prefs.ageMax, prefs.verifiedOnly, prefs.distanceKm],
   );
-  const items = rows.map(toUser);
+  const items = rows.map((row) => toUser(row, prefs.hideDistance));
   return { items, nextCursor: items.length === 10 ? String(offset + 10) : null };
 }
 
@@ -561,6 +605,21 @@ app.get('/v1/users/:id', async (c) => {
 });
 
 // ---------- safety ----------
+
+app.post('/v1/me/delete', async (c) => {
+  const me = await authed(c);
+  await query(
+    `update users
+        set status = 'deleted', deleted_at = now(),
+            phone_hash = decode(md5(random()::text || clock_timestamp()::text),'hex'),
+            nickname = '已注销用户', bio = null, avatar_url = null
+      where id = $1::uuid`,
+    [me],
+  );
+  await query('update matches set status = $2 where user_a = $1::uuid or user_b = $1::uuid', [me, 'blocked']);
+  await query('update refresh_tokens set revoked_at = now() where user_id = $1::uuid and revoked_at is null', [me]);
+  return c.body(null, 204);
+});
 
 app.post('/v1/reports', async (c) => {
   const me = await authed(c);

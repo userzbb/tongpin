@@ -8,7 +8,7 @@ export type User = {
   name: string;
   age: number;
   city: string;
-  distanceKm: number;
+  distanceKm?: number;
   photo?: Photo;
   bio: string;
   mbti: string;

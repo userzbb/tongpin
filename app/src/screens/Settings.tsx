@@ -167,6 +167,12 @@ export default function Settings({ navigation }: RootProps<'Settings'>) {
     nav.reset({ index: 0, routes: [{ name: 'Login' }] });
   });
 
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const removeAccount = useAction(async () => {
+    await api.deleteAccount();
+    nav.reset({ index: 0, routes: [{ name: 'Login' }] });
+  });
+
   const save = useAction(async () => {
     await api.savePrefs({
       gender,
@@ -305,9 +311,18 @@ export default function Settings({ navigation }: RootProps<'Settings'>) {
             }
           />
           <Row
-            label="注销账号"
-            hint="将清空所有匹配与聊天记录"
-            right={<ChevronRight size={15} color="#C4C4CF" />}
+            label={confirmDelete ? '确认注销？不可恢复' : '注销账号'}
+            hint={confirmDelete ? '再次点击即删除账号与全部聊天记录' : '将清空所有匹配与聊天记录'}
+            right={
+              <Pressable
+                onPress={() => (confirmDelete ? removeAccount.run() : setConfirmDelete(true))}
+                accessibilityRole="button"
+              >
+                <Txt size={12} weight="600" color={colors.danger}>
+                  {removeAccount.pending ? '处理中' : confirmDelete ? '确认注销' : '注销'}
+                </Txt>
+              </Pressable>
+            }
             last
           />
         </Section>
