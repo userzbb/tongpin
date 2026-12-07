@@ -1,5 +1,7 @@
 # 同频 · 交友 App（设计 + 全栈）
 
+[![CI](https://github.com/OWNER/tongpin/actions/workflows/ci.yml/badge.svg)](https://github.com/OWNER/tongpin/actions/workflows/ci.yml)
+
 一个可运行的交友产品样例：Figma 级设计稿、React Native 客户端、TypeScript API、PostgreSQL 结构，四层同一套数据模型。
 
 ```mermaid
@@ -51,6 +53,7 @@ cd db && npm i @electric-sql/pglite && node verify.mjs
 | [server/README.md](server/README.md) | API 结构、环境变量、开发约定 |
 | [docs/geo.md](docs/geo.md) | 位置采集范围、距离算法与误差、同城筛选、为什么不做地图 |
 | [docs/deploy.md](docs/deploy.md) | docker compose / 托管平台、环境变量、App 打包、反向代理 |
+| [docs/ci.md](docs/ci.md) | CI 三个 job、支付 e2e、EAS 构建、缺的 CD |
 | [docs/payment.md](docs/payment.md) | 下单到回调的时序、微信 v3 签名与解密、幂等与对账 |
 | [db/README.md](db/README.md) | 表结构约定、如何应用到真库 |
 

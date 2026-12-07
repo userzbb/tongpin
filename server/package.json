@@ -6,7 +6,9 @@
     "dev": "tsx watch src/index.ts",
     "start": "tsx src/index.ts",
     "seed": "tsx src/seed.ts",
-    "reconcile": "tsx src/reconcile-cli.ts"
+    "reconcile": "tsx src/reconcile-cli.ts",
+    "typecheck": "tsc --noEmit",
+    "paytest": "node paytest.mjs"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.3.16",

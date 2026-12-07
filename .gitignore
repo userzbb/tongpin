@@ -32,3 +32,6 @@ Thumbs.db
 .uploads/
 .env
 .env.local
+
+# 本地工具链（便携 JDK / SDK 脚本）
+.tools/
