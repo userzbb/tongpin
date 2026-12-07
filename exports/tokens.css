@@ -1,0 +1,36 @@
+@theme {
+  --color-page: #FFFFFF;
+  --color-surface: #F7F7FA;
+  --color-ink: #14141B;
+  --color-ink2: #5F5F6D;
+  --color-ink3: #6C6C77;
+  --color-line: #ECECF2;
+  --color-primary: #FF3D68;
+  --color-primary-soft: #FFEDF1;
+  --color-accent: #6C4CF1;
+  --color-accent-soft: #F2EEFF;
+  --color-gold: #FFB020;
+  --color-success: #12B76A;
+}
+
+:root {
+  --radius-card: 22px;
+  --radius-button: 27px;
+  --radius-chip: 14px;
+  --space-unit: 4px;
+}
+
+/* Theme: Dark */
+[data-theme="dark"] {
+  --color-page: #101014;
+  --color-surface: #1A1A21;
+  --color-ink: #F5F5F7;
+  --color-ink2: #A5A5B4;
+  --color-ink3: #9A9AAB;
+  --color-line: #2A2A34;
+  --color-primary-soft: #3A1E27;
+  --color-accent-soft: #241E3D;
+}
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+

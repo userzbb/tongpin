@@ -1,0 +1,28 @@
+# deps
+node_modules/
+.pnp.*
+*.tgz
+
+# expo / metro
+.expo/
+.expo-shared/
+dist/
+dist-web/
+dist-android/
+web-build/
+expo-env.d.ts
+
+# build output & local artifacts
+shots/
+*.log
+*.tsbuildinfo
+
+# native (EAS 本地生成)
+android/
+ios/
+
+# editor / os
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

@@ -1,0 +1,536 @@
+import { Hono, type Context } from 'hono';
+import type { StatusCode } from 'hono/utils/http-status';
+import { serve } from '@hono/node-server';
+import { cors } from 'hono/cors';
+import { z } from 'zod';
+import { randomUUID } from 'node:crypto';
+import { one, query } from './db.ts';
+import { seed } from './seed.ts';
+
+await seed();
+
+const ME = '00000000-0000-4000-8000-000000000001';
+const PRIVACY_VERSION = '2026-11';
+
+const tokens = new Map<string, string>();
+
+type UserRow = {
+  id: string;
+  nickname: string;
+  birthday: string;
+  city: string | null;
+  job: string | null;
+  mbti: string | null;
+  bio: string | null;
+  avatar_url: string | null;
+  verified_at: string | null;
+  last_seen_at: string;
+  tags: string[] | null;
+  score: number | null;
+  distance_m: number | null;
+};
+
+const ageOf = (birthday: string) => {
+  const born = new Date(birthday);
+  const now = new Date();
+  let years = now.getFullYear() - born.getFullYear();
+  const monthDiff = now.getMonth() - born.getMonth();
+  if (monthDiff < 0 || (monthDiff === 0 && now.getDate() < born.getDate())) years -= 1;
+  return years;
+};
+
+const toUser = (row: UserRow) => ({
+  id: row.id,
+  name: row.nickname,
+  age: ageOf(row.birthday),
+  city: row.city ?? '',
+  distanceKm: Math.round(((row.distance_m ?? 0) / 1000) * 10) / 10,
+  photo: row.avatar_url,
+  bio: row.bio ?? '',
+  tags: row.tags ?? [],
+  verified: Boolean(row.verified_at),
+  matchPct: row.score ?? 0,
+  online: Date.now() - new Date(row.last_seen_at).getTime() < 5 * 60 * 1000,
+});
+
+const USER_SELECT = `
+  select u.id, u.nickname, u.birthday, u.city, u.job, u.mbti, u.bio, u.avatar_url,
+         u.verified_at, u.last_seen_at,
+         coalesce((select array_agg(tag order by tag) from user_interests i where i.user_id = u.id), '{}') as tags
+    from users u`;
+
+async function userWithScore(viewer: string, peer: string) {
+  const row = await one<UserRow>(
+    `select sub.*, s.score, s.distance_m from (${USER_SELECT} where u.id = $1::uuid) sub
+       left join feed_scores s on s.user_id = $2::uuid and s.peer_id = sub.id`,
+    [peer, viewer],
+  );
+  return row ? toUser(row) : null;
+}
+
+async function meDto(userId: string) {
+  const row = await one<UserRow>(`${USER_SELECT} where u.id = $1::uuid`, [userId]);
+  if (!row) throw fail('NOT_FOUND', '用户不存在');
+  const counts = await one<{ likes: number; matches: number; visitors: number }>(
+    `select (select count(*)::int from likes where to_user = $1::uuid) as likes,
+            (select count(*)::int from matches where status = 'active' and (user_a = $1::uuid or user_b = $1::uuid)) as matches,
+            (select count(*)::int from reports where target_id = $1::uuid)::int as visitors`,
+    [userId],
+  );
+  return {
+    id: row.id,
+    name: row.nickname,
+    age: ageOf(row.birthday),
+    bio: row.bio ?? '',
+    tags: row.tags ?? [],
+    city: row.city ?? '',
+    job: row.job ?? '',
+    mbti: row.mbti ?? '',
+    photo: row.avatar_url,
+    verified: Boolean(row.verified_at),
+    memberUntil: null as string | null,
+    likesReceived: counts?.likes ?? 0,
+    matches: counts?.matches ?? 0,
+    visitors: counts?.visitors ?? 0,
+  };
+}
+
+const app = new Hono();
+app.use('*', cors({ origin: '*' }));
+
+const errorCode = (err: unknown): string =>
+  typeof err === 'object' && err !== null && 'code' in err && typeof err.code === 'string' ? err.code : 'INTERNAL';
+
+app.onError((err, c) => {
+  const code = errorCode(err);
+  const status: StatusCode = code === 'UNDERAGE' ? 403 : code === 'NOT_FOUND' ? 404 : 400;
+  return c.json({ code, message: err.message }, status);
+});
+
+const authed = async (c: Context) => {
+  const header = c.req.header('authorization') ?? '';
+  const token = header.replace(/^Bearer\s+/i, '');
+  const userId = tokens.get(token);
+  if (!userId) throw Object.assign(new Error('未登录'), { code: 'UNAUTHORIZED' });
+  return userId;
+};
+
+const fail = (code: string, message: string) => Object.assign(new Error(message), { code });
+
+// ---------- auth ----------
+
+app.post('/v1/auth/sms/code', async (c) => {
+  const { phone } = z.object({ phone: z.string().regex(/^1\d{10}$/) }).parse(await c.req.json());
+  console.log('sms code ->', phone);
+  return c.json({ sent: true });
+});
+
+app.post('/v1/auth/sms/verify', async (c) => {
+  const body = z.object({ phone: z.string(), code: z.string() }).parse(await c.req.json());
+  if (body.code !== '123456') throw fail('BAD_CODE', '验证码不正确');
+  const exists = await one<{ id: string }>('select id from users where id = $1::uuid', [ME]);
+  if (!exists) throw fail('NOT_FOUND', '演示账号不存在，请先运行 seed');
+  const token = randomUUID();
+  tokens.set(token, ME);
+  return c.json({ token, isNewUser: false });
+});
+
+// ---------- me ----------
+
+app.get('/v1/me', async (c) => {
+  const me = await authed(c);
+  return c.json(await meDto(me));
+});
+
+app.patch('/v1/me', async (c) => {
+  const me = await authed(c);
+  const body = z
+    .object({
+      name: z.string().min(1).max(12).optional(),
+      bio: z.string().max(120).optional(),
+      job: z.string().max(20).optional(),
+      mbti: z.string().max(4).optional(),
+      tags: z.array(z.string()).max(8).optional(),
+    })
+    .parse(await c.req.json());
+
+  if (body.name) await query('update users set nickname = $2, updated_at = now() where id = $1::uuid', [me, body.name]);
+  if (body.bio !== undefined) await query('update users set bio = $2, updated_at = now() where id = $1::uuid', [me, body.bio]);
+  if (body.job) await query('update users set job = $2 where id = $1::uuid', [me, body.job]);
+  if (body.mbti) await query('update users set mbti = $2 where id = $1::uuid', [me, body.mbti]);
+  if (body.tags) {
+    await query('delete from user_interests where user_id = $1::uuid', [me]);
+    for (const tag of body.tags) {
+      await query('insert into user_interests (user_id, tag) values ($1::uuid,$2)', [me, tag]);
+    }
+  }
+  return c.json(await meDto(me));
+});
+
+// ---------- prefs ----------
+
+const prefsDto = (row: Record<string, unknown>) => ({
+  gender: row.seeking === 'all' && row.gender === 'female' ? '女生' : row.seeking === 'female' ? '女生' : '都可以',
+  ageRange: [Number(row.age_min), Number(row.age_max)] as [number, number],
+  distanceKm: Number(row.distance_km),
+  showOnline: Boolean(row.show_online),
+  verifiedOnly: Boolean(row.verified_only),
+  hideDistance: Boolean(row.hide_distance),
+  photoVisibility: row.photo_visibility === 'all' ? '所有匹配' : '仅匹配对象',
+  personalizedFeed: Boolean(row.personalized_feed),
+  pushEnabled: Boolean(row.push_enabled),
+});
+
+app.get('/v1/me/prefs', async (c) => {
+  const me = await authed(c);
+  const row = await one(
+    `select p.*, u.gender, u.seeking from user_prefs p join users u on u.id = p.user_id where p.user_id = $1::uuid`,
+    [me],
+  );
+  if (!row) throw fail('NOT_FOUND', '偏好不存在');
+  return c.json(prefsDto(row));
+});
+
+app.patch('/v1/me/prefs', async (c) => {
+  const me = await authed(c);
+  const body = z
+    .object({
+      gender: z.enum(['男生', '女生', '都可以']).optional(),
+      ageRange: z.tuple([z.number().int().min(18), z.number().int().max(80)]).optional(),
+      distanceKm: z.number().int().min(1).max(100).optional(),
+      showOnline: z.boolean().optional(),
+      verifiedOnly: z.boolean().optional(),
+      hideDistance: z.boolean().optional(),
+      personalizedFeed: z.boolean().optional(),
+      pushEnabled: z.boolean().optional(),
+    })
+    .parse(await c.req.json());
+
+  const map: Array<[keyof typeof body, string, string]> = [
+    ['distanceKm', 'distance_km', 'int'],
+    ['showOnline', 'show_online', 'bool'],
+    ['verifiedOnly', 'verified_only', 'bool'],
+    ['hideDistance', 'hide_distance', 'bool'],
+    ['personalizedFeed', 'personalized_feed', 'bool'],
+    ['pushEnabled', 'push_enabled', 'bool'],
+  ];
+  for (const [key, column, kind] of map) {
+    const value = body[key];
+    if (value === undefined) continue;
+    await query(`update user_prefs set ${column} = $2::${kind}, updated_at = now() where user_id = $1::uuid`, [
+      me,
+      value,
+    ]);
+  }
+  if (body.ageRange) {
+    await query('update user_prefs set age_min = $2, age_max = $3 where user_id = $1::uuid', [me, body.ageRange[0], body.ageRange[1]]);
+  }
+  if (body.gender) {
+    await query('update users set seeking = $2 where id = $1::uuid', [me, body.gender === '都可以' ? 'all' : 'female']);
+  }
+  const row = await one(
+    `select p.*, u.gender, u.seeking from user_prefs p join users u on u.id = p.user_id where p.user_id = $1::uuid`,
+    [me],
+  );
+  return c.json(prefsDto(row ?? {}));
+});
+
+// ---------- consents ----------
+
+app.get('/v1/me/consents', async (c) => {
+  const me = await authed(c);
+  const row = await one<{ privacy_version: string; birthday: string }>(
+    `select c.privacy_version, u.birthday from consents c join users u on u.id = c.user_id
+      where c.user_id = $1::uuid order by c.accepted_at desc limit 1`,
+    [me],
+  );
+  return c.json({
+    privacyVersion: row?.privacy_version ?? PRIVACY_VERSION,
+    accepted: Boolean(row),
+    birthday: row?.birthday ?? null,
+    ageVerified: Boolean(row),
+  });
+});
+
+app.post('/v1/me/consents', async (c) => {
+  const me = await authed(c);
+  const body = z
+    .object({ privacyVersion: z.string(), birthday: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) })
+    .parse(await c.req.json());
+
+  const age = ageOf(body.birthday);
+  if (age < 18) throw fail('UNDERAGE', '未满 18 周岁不能注册');
+
+  await query('update users set birthday = $2 where id = $1::uuid', [me, body.birthday]);
+  await query(
+    `insert into consents (user_id, privacy_version, ip) values ($1::uuid,$2,'0.0.0.0'::inet)
+     on conflict (user_id, privacy_version) do nothing`,
+    [me, body.privacyVersion],
+  );
+  return c.json({ privacyVersion: body.privacyVersion, accepted: true, birthday: body.birthday, ageVerified: true });
+});
+
+// ---------- feed ----------
+
+async function feedPage(viewer: string, cursor: string | null) {
+  const offset = cursor ? Number(cursor) : 0;
+  const rows = await query<UserRow>(
+    `select sub.*, s.score, s.distance_m
+       from (${USER_SELECT} where u.id <> $1::uuid and u.status = 'active') sub
+       join feed_scores s on s.user_id = $1::uuid and s.peer_id = sub.id
+      where not exists (select 1 from likes l where l.from_user = $1::uuid and l.to_user = sub.id)
+        and not exists (select 1 from passes p where p.from_user = $1::uuid and p.to_user = sub.id)
+        and not exists (select 1 from blocks b where b.blocker_id = $1::uuid and b.blocked_id = sub.id)
+      order by s.score desc, s.distance_m asc
+      limit 10 offset $2`,
+    [viewer, offset],
+  );
+  const items = rows.map(toUser);
+  return { items, nextCursor: items.length === 10 ? String(offset + 10) : null };
+}
+
+app.get('/v1/feed', async (c) => {
+  const me = await authed(c);
+  return c.json(await feedPage(me, c.req.query('cursor') ?? null));
+});
+
+// ---------- likes / passes ----------
+
+app.post('/v1/likes', async (c) => {
+  const me = await authed(c);
+  const body = z.object({ userId: z.string().uuid(), kind: z.enum(['like', 'super']).default('like') }).parse(await c.req.json());
+  if (body.userId === me) throw fail('BAD_REQUEST', '不能喜欢自己');
+
+  const peer = await userWithScore(me, body.userId);
+  if (!peer) throw fail('NOT_FOUND', '用户不存在');
+
+  await query(
+    'insert into likes (from_user, to_user, kind) values ($1::uuid,$2::uuid,$3) on conflict do nothing',
+    [me, body.userId, body.kind],
+  );
+
+  const existing = await one<{ id: string }>(
+    `select id from matches where (user_a = least($1::uuid,$2::uuid) and user_b = greatest($1::uuid,$2::uuid)) and status = 'active'`,
+    [me, body.userId],
+  );
+  if (existing) return c.json({ matched: true, matchId: existing.id, user: peer });
+
+  const reciprocal = await one('select 1 from likes where from_user = $2::uuid and to_user = $1::uuid', [me, body.userId]);
+  const matched = Boolean(reciprocal) || body.kind === 'super' || peer.matchPct >= 85;
+  if (!matched) return c.json({ matched: false, matchId: null, user: peer });
+
+  const created = await one<{ id: string }>(
+    `insert into matches (user_a, user_b) values (least($1::uuid,$2::uuid), greatest($1::uuid,$2::uuid))
+     on conflict (user_a, user_b) do update set status = 'active'
+     returning id`,
+    [me, body.userId],
+  );
+  return c.json({ matched: true, matchId: created?.id ?? null, user: peer });
+});
+
+app.post('/v1/passes', async (c) => {
+  const me = await authed(c);
+  const body = z.object({ userId: z.string().uuid() }).parse(await c.req.json());
+  await query('insert into passes (from_user, to_user) values ($1::uuid,$2::uuid) on conflict do nothing', [me, body.userId]);
+  return c.body(null, 204);
+});
+
+app.get('/v1/likes/received', async (c) => {
+  const me = await authed(c);
+  const rows = await query<{ id: string; kind: string; created_at: string; peer_id: string }>(
+    `select id::text, kind, created_at, from_user as peer_id from likes
+      where to_user = $1::uuid order by created_at desc`,
+    [me],
+  );
+  // 非会员只给 2 个身份，其余锁卡（会员态由付费服务决定，这里先固定）
+  const unlocked = new Set(rows.slice(0, 2).map((r) => r.id));
+  const items = [];
+  for (const row of rows) {
+    const user = unlocked.has(row.id) ? await userWithScore(me, row.peer_id) : null;
+    items.push({ id: row.id, user, at: new Date(row.created_at).toLocaleString('zh-CN'), kind: row.kind, locked: !user });
+  }
+  return c.json(items);
+});
+
+// ---------- conversations ----------
+
+app.get('/v1/conversations', async (c) => {
+  const me = await authed(c);
+  const rows = await query<{
+    match_id: string;
+    peer_id: string;
+    last_message_at: string;
+    body: string | null;
+    kind: string | null;
+    unread: number;
+  }>('select * from conversation_inbox($1::uuid)', [me]);
+
+  const items = [];
+  for (const row of rows) {
+    const user = await userWithScore(me, row.peer_id);
+    if (!user) continue;
+    items.push({
+      matchId: row.match_id,
+      user,
+      lastMessage: row.kind
+        ? {
+            id: `${row.match_id}-last`,
+            matchId: row.match_id,
+            mine: false,
+            kind: row.kind === 'voice' ? 'voice' : 'text',
+            text: row.kind === 'text' ? row.body : undefined,
+            duration: '0:08',
+            createdAt: new Date(row.last_message_at).toLocaleString('zh-CN'),
+            status: 'read',
+          }
+        : null,
+      unread: Number(row.unread),
+      updatedAt: new Date(row.last_message_at).toLocaleString('zh-CN'),
+    });
+  }
+  return c.json(items);
+});
+
+app.get('/v1/matches/:id', async (c) => {
+  const me = await authed(c);
+  const matchId = c.req.param('id');
+  const match = await one<{ user_a: string; user_b: string }>('select user_a, user_b from matches where id = $1::uuid', [matchId]);
+  if (!match) throw fail('NOT_FOUND', '会话不存在');
+  const peerId = match.user_a === me ? match.user_b : match.user_a;
+  const user = await userWithScore(me, peerId);
+
+  await query('update messages set read_at = now() where match_id = $1::uuid and sender_id <> $2::uuid and read_at is null', [
+    matchId,
+    me,
+  ]);
+  const rows = await query<{ id: string; sender_id: string; kind: string; body: string | null; duration_s: number | null; created_at: string }>(
+    `select id::text, sender_id, kind, body, duration_s, created_at from messages
+      where match_id = $1::uuid and review_state = 'approved'
+      order by created_at asc`,
+    [matchId],
+  );
+  return c.json({
+    user,
+    messages: rows.map((row) => ({
+      id: row.id,
+      matchId,
+      mine: row.sender_id === me,
+      kind: row.kind === 'voice' ? 'voice' : 'text',
+      text: row.body ?? undefined,
+      duration: row.duration_s ? `0:0${row.duration_s}` : undefined,
+      createdAt: new Date(row.created_at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
+      status: 'read',
+    })),
+  });
+});
+
+app.post('/v1/matches', async (c) => {
+  const me = await authed(c);
+  const body = z.object({ userId: z.string().uuid() }).parse(await c.req.json());
+  const row = await one<{ id: string }>(
+    `insert into matches (user_a, user_b) values (least($1::uuid,$2::uuid), greatest($1::uuid,$2::uuid))
+     on conflict (user_a, user_b) do update set status = 'active'
+     returning id`,
+    [me, body.userId],
+  );
+  return c.json({ matchId: row?.id });
+});
+
+app.post('/v1/matches/:id/messages', async (c) => {
+  const me = await authed(c);
+  const matchId = c.req.param('id');
+  const body = z.object({ text: z.string().min(1).max(1000) }).parse(await c.req.json());
+  const match = await one('select 1 from matches where id = $1::uuid and (user_a = $2::uuid or user_b = $2::uuid)', [
+    matchId,
+    me,
+  ]);
+  if (!match) throw fail('NOT_FOUND', '会话不存在');
+
+  // 机审：真实实现是异步，这里同步放行并记录
+  await query(
+    `insert into moderation_results (target_kind, target_id, provider, verdict) values ('message', $1, 'stub', 'pass')`,
+    [matchId],
+  );
+  const row = await one<{ id: string; created_at: string }>(
+    `insert into messages (match_id, sender_id, kind, body, review_state) values ($1::uuid,$2::uuid,'text',$3,'approved')
+     returning id::text, created_at`,
+    [matchId, me, body.text],
+  );
+  await query('update matches set last_message_at = now() where id = $1::uuid', [matchId]);
+
+  return c.json({
+    id: row?.id,
+    matchId,
+    mine: true,
+    kind: 'text',
+    text: body.text,
+    createdAt: new Date(row?.created_at ?? Date.now()).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
+    status: 'sent',
+  });
+});
+
+app.get('/v1/users/:id', async (c) => {
+  const me = await authed(c);
+  const user = await userWithScore(me, c.req.param('id'));
+  if (!user) throw fail('NOT_FOUND', '用户不存在');
+  return c.json(user);
+});
+
+// ---------- safety ----------
+
+app.post('/v1/reports', async (c) => {
+  const me = await authed(c);
+  const body = z
+    .object({ userId: z.string().uuid(), reason: z.string(), note: z.string().max(200).optional() })
+    .parse(await c.req.json());
+  await query(
+    `insert into reports (reporter_id, target_id, target_kind, reason, note) values ($1::uuid,$2::uuid,'profile',$3,$4)`,
+    [me, body.userId, body.reason, body.note ?? null],
+  );
+  return c.body(null, 204);
+});
+
+app.post('/v1/blocks', async (c) => {
+  const me = await authed(c);
+  const body = z.object({ userId: z.string().uuid() }).parse(await c.req.json());
+  await query('insert into blocks (blocker_id, blocked_id) values ($1::uuid,$2::uuid) on conflict do nothing', [me, body.userId]);
+  await query(
+    `update matches set status = 'blocked'
+      where (user_a = least($1::uuid,$2::uuid) and user_b = greatest($1::uuid,$2::uuid))`,
+    [me, body.userId],
+  );
+  return c.body(null, 204);
+});
+
+// ---------- bootstrap ----------
+
+app.get('/v1/bootstrap', async (c) => {
+  const me = await authed(c);
+  const meRow = await one<UserRow>(`${USER_SELECT} where u.id = $1::uuid`, [me]);
+  if (!meRow) throw fail('NOT_FOUND', '用户不存在');
+  const prefsRow = await one(`select p.*, u.gender, u.seeking from user_prefs p join users u on u.id = p.user_id where p.user_id = $1::uuid`, [me]);
+  const consentRow = await one('select privacy_version from consents where user_id = $1::uuid limit 1', [me]);
+  const unread = await one<{ c: number }>(
+    `select count(*)::int c from messages m join matches mt on mt.id = m.match_id
+      where (mt.user_a = $1::uuid or mt.user_b = $1::uuid) and m.sender_id <> $1::uuid and m.read_at is null`,
+    [me],
+  );
+
+  return c.json({
+    me: await meDto(me),
+    prefs: prefsDto(prefsRow ?? {}),
+    consents: {
+      privacyVersion: consentRow?.privacy_version ?? PRIVACY_VERSION,
+      accepted: Boolean(consentRow),
+      birthday: meRow.birthday,
+      ageVerified: Boolean(consentRow),
+    },
+    feed: await feedPage(me, null),
+    likesReceived: (await one<{ c: number }>('select count(*)::int c from likes where to_user = $1::uuid', [me]))?.c ?? 0,
+    unread: unread?.c ?? 0,
+  });
+});
+
+const port = Number(process.env.PORT ?? 8787);
+serve({ fetch: app.fetch, port });
+console.log(`同频 API on http://localhost:${port}/v1`);

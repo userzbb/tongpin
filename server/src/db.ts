@@ -1,0 +1,43 @@
+import { PGlite } from '@electric-sql/pglite';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const SCHEMA_PATH = path.resolve(here, '../../db/schema.sql');
+
+/**
+ * 开发期用 PGlite（Postgres 16 编译成 WASM）：同一个 schema.sql，不装数据库。
+ * 上线换 postgres-js：
+ *   import postgres from 'postgres';
+ *   export const db = postgres(process.env.DATABASE_URL);
+ * 其余查询语句不用改。
+ */
+export const db = await PGlite.create();
+
+let ready: Promise<void> | null = null;
+
+export function ensureSchema(): Promise<void> {
+  ready ??= (async () => {
+    const sql = fs.readFileSync(SCHEMA_PATH, 'utf8');
+    await db.exec(sql);
+  })();
+  return ready;
+}
+
+export async function query<T = Record<string, unknown>>(
+  sql: string,
+  params: unknown[] = [],
+): Promise<T[]> {
+  await ensureSchema();
+  const result = await db.query<T>(sql, params as never[]);
+  return result.rows;
+}
+
+export async function one<T = Record<string, unknown>>(
+  sql: string,
+  params: unknown[] = [],
+): Promise<T | null> {
+  const rows = await query<T>(sql, params);
+  return rows[0] ?? null;
+}

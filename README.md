@@ -1,0 +1,68 @@
+# 同频 · 交友 App（设计 + 全栈）
+
+一个可运行的交友产品样例：Figma 级设计稿、React Native 客户端、TypeScript API、PostgreSQL 结构，四层同一套数据模型。
+
+```mermaid
+flowchart LR
+  D["设计稿<br/>test_1.fig"] --- A["RN 客户端<br/>app/"]
+  A -->|"fetch + Bearer"| B["API<br/>server/"]
+  B -->|"SQL"| C[("PostgreSQL<br/>db/schema.sql")]
+```
+
+## 目录
+
+```
+test_1.fig          设计稿：10 屏 + 设计令牌（OpenPencil 可编辑）
+src/                设计稿的 JSX 源（可重渲染进 .fig）
+app/                Expo / React Native 客户端
+server/             Hono API（开发期用 PGlite，零部署）
+db/schema.sql       PostgreSQL 16 结构：认证、资料、互动、会话、审核、举报
+docs/               接口契约与架构说明
+exports/            设计预览图、RN 截图
+```
+
+## 5 分钟跑起来
+
+```bash
+# 1. 只看 App（内存 mock，不需要后端）
+cd app && npm install && npx expo start        # 扫码进 Expo Go
+
+# 2. 全栈：先起 API，再让 App 连它
+cd server && npm install && npm start          # http://localhost:8787/v1
+cd app && EXPO_PUBLIC_API_BASE=http://localhost:8787/v1 npx expo start
+
+# 3. 校验数据库结构（真 Postgres 16 WASM）
+cd db && npm i @electric-sql/pglite && node verify.mjs
+```
+
+登录：任意 11 位手机号，验证码 `123456`（开发环境固定码）。生日必须 ≥ 18 岁。
+
+## 文档
+
+| 文件 | 内容 |
+|---|---|
+| [docs/architecture.md](docs/architecture.md) | 为什么 RN 不能当服务器、三种全栈路线、选型理由、生产化缺口 |
+| [docs/api.md](docs/api.md) | 20 个端点、DTO、错误码、请求预算、服务端必须兜底的校验 |
+| [app/README.md](app/README.md) | 客户端结构、接口层、设计稿差异、验证记录 |
+| [server/README.md](server/README.md) | API 结构、环境变量、开发约定 |
+| [db/README.md](db/README.md) | 表结构约定、如何应用到真库 |
+
+## 现状
+
+| 模块 | 状态 |
+|---|---|
+| 设计稿 10 屏 + 设计令牌 | 已完成，`.fig` 可直接编辑 |
+| RN 客户端 10 屏 + 全交互 | 已完成，走接口层，不写死数据 |
+| API 20 端点 + Zod 校验 | 已完成，开发期 PGlite 内存库 |
+| 数据库结构 | 已完成，`schema.sql` 在真 Postgres 16 上验证通过 |
+| 鉴权 | **未完成**：固定验证码 + 内存 token；`otp_codes`、`refresh_tokens` 表已建，JWT 与短信服务待接 |
+| 内容审核 | **未完成**：`moderation_results` 表在，机审写入是占位 |
+| 举报 / 拉黑 | 接口与表已就绪，App 侧入口未做 |
+| 深色模式 | 令牌已备，未接线 |
+| 实名认证 | 只有状态位，流程未做 |
+
+## 约定
+
+- 端口：API `8787`，Web 预览 `8099`。
+- 数据全在内存：重启 API 回到种子数据；这是开发期为了零依赖的取舍，见 `db/README.md`。
+- 图片来自 Pexels（免费商用），来源记在 `app/src/assets.ts` 的 `photoCredits`。
