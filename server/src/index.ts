@@ -11,6 +11,7 @@ import { consumeOtp, issueRefresh, otpCooldown, phoneHash, revokeRefresh, rotate
 import { isProduction, smsProvider } from './sms.ts';
 import { moderationProvider } from './moderation.ts';
 import { paymentProvider } from './payment.ts';
+import { defaultBillDate, latestReconcile, runReconcile } from './reconcile.ts';
 import { createUpload, storage, uploadRoot, verifyUploadToken } from './media.ts';
 import { decodeGeohashCenter, distanceMeters, encodeGeohash } from './geo.ts';
 import { emit, notify, register, unregister } from './realtime.ts';
@@ -957,6 +958,74 @@ app.post('/v1/payments/wechat/notify', async (c) => {
 
   await settleOrder(order.id, result.transactionId);
   return c.json({ code: 'SUCCESS', message: '成功' });
+});
+
+// ---------- 退款与对账（管理员） ----------
+
+const adminOnly = (c: Context) => {
+  const expected = process.env.ADMIN_TOKEN;
+  const given = c.req.header('x-admin-token');
+  if (!expected || given !== expected) throw fail('FORBIDDEN', '需要管理员令牌');
+};
+
+app.post('/v1/admin/orders/:id/refund', async (c) => {
+  adminOnly(c);
+  const body = z.object({ reason: z.string().max(80).default('用户申请退款') }).parse(await c.req.json().catch(() => ({})));
+  const order = await one<{ id: string; user_id: string; sku: string; amount_cents: number; status: string }>(
+    'select id::text, user_id, sku, amount_cents, status from orders where id = $1::uuid',
+    [c.req.param('id')],
+  );
+  if (!order) throw fail('NOT_FOUND', '订单不存在');
+  if (order.status !== 'paid') throw fail('CONFLICT', '只有已支付订单能退款');
+
+  const existing = await one('select 1 from refunds where order_id = $1::uuid', [order.id]);
+  if (existing) throw fail('CONFLICT', '该订单已有退款记录');
+
+  const refund = await one<{ id: string }>(
+    `insert into refunds (order_id, user_id, amount_cents, reason, status)
+     values ($1::uuid,$2::uuid,$3,$4,'processing') returning id::text`,
+    [order.id, order.user_id, order.amount_cents, body.reason],
+  );
+  if (!refund) throw fail('INTERNAL', '退款单创建失败');
+
+  const provider = paymentProvider();
+  const result = await provider.refund({
+    outTradeNo: order.id.replace(/-/g, ''),
+    refundNo: refund.id.replace(/-/g, ''),
+    amountCents: order.amount_cents,
+    totalCents: order.amount_cents,
+    reason: body.reason,
+  });
+
+  await query('update refunds set status = $2, provider_ref = $3, refunded_at = now() where id = $1::uuid', [
+    refund.id,
+    result.status,
+    result.providerRef,
+  ]);
+
+  if (result.status === 'failed') throw fail('PAYMENT_FAILED', '渠道退款失败');
+
+  await query("update orders set status = 'refunded' where id = $1::uuid", [order.id]);
+  // 全额退款即收回会员权益（部分退款需按比例，当前只做全额）
+  await query('update users set member_until = now() where id = $1::uuid and member_until > now()', [order.user_id]);
+  await notify(order.user_id, 'system', '退款已受理', `${body.reason}，金额 ¥${(order.amount_cents / 100).toFixed(2)}`, {
+    orderId: order.id,
+  });
+
+  return c.json({ refundId: refund.id, status: result.status, providerRef: result.providerRef });
+});
+
+app.post('/v1/admin/reconcile', async (c) => {
+  adminOnly(c);
+  const body = z.object({ date: z.string().optional() }).parse(await c.req.json().catch(() => ({})));
+  const report = await runReconcile(body.date ?? defaultBillDate());
+  return c.json(report);
+});
+
+app.get('/v1/admin/reconcile/latest', async (c) => {
+  adminOnly(c);
+  const latest = await latestReconcile();
+  return c.json(latest ?? null);
 });
 
 // ---------- 通知 ----------

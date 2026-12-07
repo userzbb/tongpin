@@ -319,3 +319,33 @@ CREATE TABLE IF NOT EXISTS realname_requests (
   handled_at  timestamptz
 );
 CREATE INDEX IF NOT EXISTS realname_pending_idx ON realname_requests (status, created_at);
+
+-- ---------- 退款与对账 ----------
+
+CREATE TABLE IF NOT EXISTS refunds (
+  id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  order_id     uuid NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  user_id      uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  amount_cents integer NOT NULL CHECK (amount_cents > 0),
+  reason       text,
+  status       text NOT NULL DEFAULT 'pending'
+               CHECK (status IN ('pending','processing','succeeded','failed')),
+  provider_ref text,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  refunded_at  timestamptz
+);
+-- 一个订单只允许一条有效退款（部分退款扩展时去掉这条唯一约束）
+CREATE UNIQUE INDEX IF NOT EXISTS refunds_order_idx ON refunds (order_id);
+
+CREATE TABLE IF NOT EXISTS reconcile_runs (
+  id              bigserial PRIMARY KEY,
+  bill_date       date NOT NULL,
+  provider        text NOT NULL,
+  matched         integer NOT NULL DEFAULT 0,
+  missing_local   integer NOT NULL DEFAULT 0,
+  missing_bill    integer NOT NULL DEFAULT 0,
+  amount_mismatch integer NOT NULL DEFAULT 0,
+  report          jsonb,
+  created_at      timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS reconcile_runs_date_idx ON reconcile_runs (bill_date DESC, provider);

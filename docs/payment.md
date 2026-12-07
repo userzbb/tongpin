@@ -65,12 +65,64 @@ cd server && node paytest.mjs
 - 支付完成后轮询 `GET /me/member` 或等 WS 的 `notification.new`。
 - 微信 App 内跳转需要接入微信 SDK（`react-native-wechat-lib`），并配置 AppID 与 Universal Link；当前是扫码/H5 形态。
 
+## 退款
+
+```
+POST /admin/orders/:id/refund      Header: x-admin-token
+  { "reason": "用户申请退款" }
+  → { refundId, status: "succeeded" | "processing", providerRef }
+```
+
+流程：校验订单 `paid` → 写 `refunds`（一个订单只能一条）→ 调 `provider.refund`（微信 `/v3/refund/domestic/refunds`）→ 订单转 `refunded` → **收回会员权益**（`member_until = now()`）→ 通知用户。
+
+- 只做**全额退款**；部分退款需按比例扣减权益，表和接口都留了 `amount_cents` 字段，扩展时去掉 `refunds(order_id)` 的唯一索引即可。
+- 重复退款返回 `409 CONFLICT`；渠道失败返回 `PAYMENT_FAILED` 且不落 `refunded`。
+- 管理接口用 `x-admin-token` 保护，未配置 `ADMIN_TOKEN` 时一律 403（默认关闭，不是默认放行）。
+
+## 对账
+
+```
+POST /admin/reconcile          { "date": "2026-12-07" }
+  → { billDate, provider, billCount, localCount, matched,
+      missingLocal: string[], missingBill: string[],
+      amountMismatch: [{ outTradeNo, localCents, billCents }] }
+
+GET  /admin/reconcile/latest   → 最近一次结果
+```
+
+定时任务：
+
+```bash
+cd server && npm run reconcile            # 默认昨天
+npm run reconcile 2026-12-07              # 指定日期
+# 退出码：0 平账；2 有差异（适合直接接告警）
+```
+
+实现要点：
+
+- 拉 `/v3/bill/tradebill` 拿 `download_url`，下载 gzip 的 CSV，按**表头名**取列（不依赖列序），跳过「总交易单数」汇总行。
+- 与本地 `orders`（`status in ('paid','refunded')` 且 `paid_at::date = 账单日`）逐单比对，产出三类差异：**渠道有本地无**、**本地有渠道无**、**金额不一致**。
+- 结果写 `reconcile_runs` 表并返回；**不自动补单/改单**——差异要人看，自动补偿会把错误放大。
+
+实测（`server/paytest.mjs`）：
+
+```
+2 对账: {"billCount":3,"localCount":3,"matched":1,
+         "missingLocal":["deadbeef..."],"missingBill":["dbc309..."],
+         "amountMismatch":[{"localCents":19800,"billCents":19900}]}
+3 退款: 200 {"status":"succeeded","providerRef":"REFUND-OK"}
+4 会员: true → false
+5 重复退款: 409 CONFLICT
+6 无管理员令牌: 403 FORBIDDEN
+```
+
 ## 还没做
 
 | 项 | 影响 |
 |---|---|
-| 退款 | 无退款接口；线上需要，且要写审计日志 |
-| 对账 | 没有定时拉 `/v3/bill` 对账；建议每日跑一次并告警差额 |
-| 支付宝 | 只有 mock + 微信；支付宝按同样接口加一个实现即可 |
+| 部分退款 | 接口只支持全额；表结构已留金额字段 |
+| 退款回调 | 微信异步退款通知未接，目前以同步返回的 `SUCCESS` 为准 |
+| 支付宝 | 只有 mock + 微信；按同接口加一个实现即可 |
 | 订阅续费 | 现在是"买到某天"，不是自动续费（Apple/微信自动扣费需单独接入） |
 | 优惠券/价格实验 | 无 |
+| 对账告警 | 只写库并返回退出码，未接告警通道 |
