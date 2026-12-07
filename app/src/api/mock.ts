@@ -399,6 +399,23 @@ export function createMockApi(): Api {
       return { matchId };
     },
 
+    async sendVoice(matchId, duration) {
+      await wait(120);
+      const row = store.matches.get(matchId);
+      if (!row) throw { code: 'NOT_FOUND', message: '会话不存在' };
+      const message: ChatMessage = {
+        id: `${matchId}-${row.messages.length + 1}`,
+        matchId,
+        mine: true,
+        kind: 'voice',
+        duration: `0:${String(duration).padStart(2, '0')}`,
+        createdAt: '刚刚',
+        status: 'sent',
+      };
+      row.messages = [...row.messages, message];
+      return message;
+    },
+
     async sendMessage(matchId, text) {
       await wait(120);
       const row = store.matches.get(matchId);

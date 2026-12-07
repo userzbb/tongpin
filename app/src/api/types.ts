@@ -15,6 +15,7 @@ export type User = {
   mbti: string;
   tags: string[];
   verified: boolean;
+  photos?: string[];
   /** 服务端算好的同频度，0–100 */
   matchPct: number;
   online: boolean;
@@ -50,6 +51,7 @@ export type ChatMessage = {
   kind: 'text' | 'voice';
   text?: string;
   duration?: string;
+  mediaUrl?: string;
   createdAt: string;
   status: 'sent' | 'read';
 };

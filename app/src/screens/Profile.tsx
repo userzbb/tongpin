@@ -144,6 +144,19 @@ export default function Profile({ navigation, route }: RootProps<'Profile'>) {
             </View>
           </View>
 
+          {person.photos?.length ? (
+            <View style={{ gap: 9 }}>
+              <Txt size={12} weight="600" color={colors.ink3} style={{ letterSpacing: 1 }}>
+                照片
+              </Txt>
+              <View style={{ flexDirection: 'row', gap: 10 }}>
+                {person.photos.slice(0, 3).map((uri) => (
+                  <Image key={uri} source={{ uri }} style={styles.galleryPhoto} resizeMode="cover" />
+                ))}
+              </View>
+            </View>
+          ) : null}
+
           <View style={{ gap: 9 }}>
             <Txt size={12} weight="600" color={colors.ink3} style={{ letterSpacing: 1 }}>
               语音介绍
@@ -283,6 +296,7 @@ const styles = StyleSheet.create({
   },
   tags: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   tag: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: radius.chip, backgroundColor: colors.surface },
+  galleryPhoto: { width: 98, height: 112, borderRadius: 14, backgroundColor: colors.surface },
   voice: {
     flexDirection: 'row',
     alignItems: 'center',

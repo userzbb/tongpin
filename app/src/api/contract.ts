@@ -57,6 +57,8 @@ export interface Api {
   ensureMatch(userId: string): Promise<{ matchId: string }>;
   /** 16. POST /matches/:id/messages */
   sendMessage(matchId: string, text: string): Promise<ChatMessage>;
+  /** POST /matches/:id/messages { kind: voice } */
+  sendVoice(matchId: string, mediaKey: string, duration: number): Promise<ChatMessage>;
   /** 17. GET /users/:id */
   getUser(id: string): Promise<User>;
   /** 18. POST /reports */

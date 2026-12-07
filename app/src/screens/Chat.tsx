@@ -12,6 +12,7 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { LinearGradient } from 'expo-linear-gradient';
 import {
   ArrowUp,
+  Mic,
   CheckCheck,
   ChevronLeft,
   Ellipsis,
@@ -24,6 +25,8 @@ import {
 import { colors, gradients } from '../theme';
 import { Avatar, Txt } from '../components/ui';
 import { api, realtimeUrl, useResource, type ChatMessage } from '../api';
+import { uploadVoice } from '../api/upload';
+import { AudioModule, createAudioPlayer, RecordingPresets, useAudioRecorder } from 'expo-audio';
 import { accessTokenValue } from '../api/tokens';
 import { Failure, Loading } from '../components/states';
 import type { RootProps } from '../navigation';
@@ -40,6 +43,47 @@ export default function Chat({ navigation, route }: RootProps<'Chat'>) {
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
+  const [recording, setRecording] = useState(false);
+  const startedAt = useRef<number>(0);
+  const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
+
+  const toggleRecord = async () => {
+    setSendError(null);
+    if (!recording) {
+      const permission = await AudioModule.requestRecordingPermissionsAsync?.();
+      if (permission && permission.status !== 'granted') {
+        setSendError('没有麦克风权限');
+        return;
+      }
+      await recorder.prepareToRecordAsync();
+      recorder.record();
+      startedAt.current = Date.now();
+      setRecording(true);
+      return;
+    }
+
+    setRecording(false);
+    const seconds = Math.max(1, Math.round((Date.now() - startedAt.current) / 1000));
+    await recorder.stop();
+    const uri = recorder.uri;
+    if (!uri) {
+      setSendError('录音失败');
+      return;
+    }
+    try {
+      const key = await uploadVoice(uri);
+      const message = await api.sendVoice(matchId, key, seconds);
+      setMessages((prev) => [...prev, message]);
+    } catch (e) {
+      setSendError(e instanceof Error ? e.message : '语音发送失败');
+    }
+  };
+
+  const playVoice = (message: ChatMessage) => {
+    if (!message.mediaUrl) return;
+    const player = createAudioPlayer({ uri: message.mediaUrl });
+    player.play();
+  };
 
   useEffect(() => {
     if (match.data) setMessages(match.data.messages);
@@ -180,7 +224,7 @@ export default function Chat({ navigation, route }: RootProps<'Chat'>) {
               return (
                 <View key={m.id} style={styles.leftRow}>
                   <Avatar size={28} photo={her?.photo} />
-                  <View style={styles.voiceBubble}>
+                  <Pressable style={styles.voiceBubble} onPress={() => playVoice(m)} accessibilityRole="button">
                     <View style={styles.playCircle}>
                       <Play size={13} color={colors.accent} />
                     </View>
@@ -192,7 +236,7 @@ export default function Chat({ navigation, route }: RootProps<'Chat'>) {
                     <Txt size={10} color={colors.ink3}>
                       {m.duration}
                     </Txt>
-                  </View>
+                  </Pressable>
                 </View>
               );
             }
@@ -243,7 +287,11 @@ export default function Chat({ navigation, route }: RootProps<'Chat'>) {
             </Txt>
           ) : null}
           <View style={styles.composerRow}>
-            <Plus size={22} color={colors.ink2} />
+            <Pressable onPress={toggleRecord} accessibilityRole="button" accessibilityLabel={recording ? '结束录音' : '按住说话'}>
+              <View style={[styles.mic, recording && { backgroundColor: colors.primarySoft }]}>
+                <Mic size={20} color={recording ? colors.primary : colors.ink2} />
+              </View>
+            </Pressable>
             <View style={styles.inputWrap}>
               <TextInput
                 value={draft}
@@ -353,4 +401,5 @@ const styles = StyleSheet.create({
   },
   input: { flex: 1, fontSize: 13, color: colors.ink, padding: 0 },
   sendBtn: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
+  mic: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
 });

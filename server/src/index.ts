@@ -603,11 +603,11 @@ app.get('/v1/matches/:id', async (c) => {
     matchId,
     me,
   ]);
-  const rows = await query<{ id: string; sender_id: string; kind: string; body: string | null; duration_s: number | null; created_at: string }>(
-    `select id::text, sender_id, kind, body, duration_s, created_at from messages
-      where match_id = $1::uuid and review_state = 'approved'
+  const rows = await query<{ id: string; sender_id: string; kind: string; body: string | null; media_url: string | null; duration_s: number | null; created_at: string }>(
+    `select id::text, sender_id, kind, body, media_url, duration_s, created_at from messages
+      where match_id = $1::uuid and (review_state = 'approved' or sender_id = $2::uuid)
       order by created_at asc`,
-    [matchId],
+    [matchId, me],
   );
   return c.json({
     user,
@@ -617,6 +617,7 @@ app.get('/v1/matches/:id', async (c) => {
       mine: row.sender_id === me,
       kind: row.kind === 'voice' ? 'voice' : 'text',
       text: row.body ?? undefined,
+      mediaUrl: row.media_url ? `${new URL(c.req.url).origin}/files/${row.media_url}` : undefined,
       duration: row.duration_s ? `0:0${row.duration_s}` : undefined,
       createdAt: new Date(row.created_at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
       status: 'read',
@@ -639,24 +640,36 @@ app.post('/v1/matches', async (c) => {
 app.post('/v1/matches/:id/messages', async (c) => {
   const me = await authed(c);
   const matchId = c.req.param('id');
-  const body = z.object({ text: z.string().min(1).max(1000) }).parse(await c.req.json());
+  const body = z
+    .object({
+      text: z.string().min(1).max(1000).optional(),
+      kind: z.enum(['text', 'voice']).default('text'),
+      mediaKey: z.string().optional(),
+      duration: z.number().int().min(1).max(120).optional(),
+    })
+    .parse(await c.req.json());
   const match = await one('select 1 from matches where id = $1::uuid and (user_a = $2::uuid or user_b = $2::uuid)', [
     matchId,
     me,
   ]);
   if (!match) throw fail('NOT_FOUND', '会话不存在');
+  if (body.kind === 'text' && !body.text) throw fail('BAD_REQUEST', '消息不能为空');
+  if (body.kind === 'voice' && (!body.mediaKey || !body.duration)) throw fail('BAD_REQUEST', '语音缺少文件或时长');
 
   // 落库即 pending：审核通过前对方看不到
   const row = await one<{ id: string; created_at: string }>(
-    `insert into messages (match_id, sender_id, kind, body, review_state)
-     values ($1::uuid,$2::uuid,'text',$3,'pending')
+    `insert into messages (match_id, sender_id, kind, body, media_url, duration_s, review_state)
+     values ($1::uuid,$2::uuid,$3,$4,$5,$6,'pending')
      returning id::text, created_at`,
-    [matchId, me, body.text],
+    [matchId, me, body.kind, body.text ?? null, body.mediaKey ?? null, body.duration ?? null],
   );
   if (!row) throw fail('INTERNAL', '发送失败');
 
   const provider = moderationProvider();
-  const verdict = await provider.classify(body.text);
+  const verdict =
+    body.kind === 'voice'
+      ? { verdict: 'review' as const, labels: ['audio_pending'], score: 0.5 }
+      : await provider.classify(body.text ?? '');
   await query(
     `insert into moderation_results (target_kind, target_id, provider, verdict, score, labels)
      values ('message', $1, $2, $3, $4, $5::jsonb)`,
@@ -677,16 +690,19 @@ app.post('/v1/matches/:id/messages', async (c) => {
     [matchId, me],
   );
   if (peer?.peer_id) {
-    emit(peer.peer_id, 'message.new', { matchId, text: body.text, from: me });
-    await notify(peer.peer_id, 'message', '新消息', body.text.slice(0, 40), { matchId });
+    const preview = body.kind === 'voice' ? '[语音]' : (body.text ?? '').slice(0, 40);
+    emit(peer.peer_id, 'message.new', { matchId, text: preview, from: me });
+    await notify(peer.peer_id, 'message', '新消息', preview, { matchId });
   }
 
   return c.json({
     id: row.id,
     matchId,
     mine: true,
-    kind: 'text',
+    kind: body.kind,
     text: body.text,
+    duration: body.duration ? `0:${String(body.duration).padStart(2, '0')}` : undefined,
+    mediaKey: body.mediaKey,
     createdAt: new Date(row.created_at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
     status: verdict.verdict === 'pass' ? 'sent' : 'pending',
     moderated: verdict.verdict,
@@ -697,7 +713,12 @@ app.get('/v1/users/:id', async (c) => {
   const me = await authed(c);
   const user = await userWithScore(me, c.req.param('id'));
   if (!user) throw fail('NOT_FOUND', '用户不存在');
-  return c.json(user);
+  const origin = new URL(c.req.url).origin;
+  const photos = await query<{ url: string }>(
+    `select url from user_photos where user_id = $1::uuid and review_state = 'approved' order by position`,
+    [user.id],
+  );
+  return c.json({ ...user, photos: photos.map((p) => `${origin}/files/${p.url}`) });
 });
 
 // ---------- safety ----------
@@ -817,6 +838,15 @@ app.post('/v1/me/photos', async (c) => {
      values ('photo', $1, $2, $3, $4, $5::jsonb)`,
     [row?.id ?? key, provider.name, verdict.verdict, verdict.score, JSON.stringify(verdict.labels)],
   );
+
+  // 还没有头像时，第一张通过审核的照片就是头像
+  if (row && verdict.verdict !== 'review') {
+    const origin = new URL(c.req.url).origin;
+    await query(
+      'update users set avatar_url = $2 where id = $1::uuid and (avatar_url is null or avatar_url = \'\')',
+      [me, `${origin}/files/${key}`],
+    );
+  }
   return c.json(row ? photoDto(row) : null);
 });
 

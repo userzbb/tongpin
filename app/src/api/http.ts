@@ -186,6 +186,12 @@ export function createHttpApi(baseUrl: string): Api {
     sendMessage: (matchId, text) =>
       request<RawMessage>(`/matches/${matchId}/messages`, { method: 'POST', body: JSON.stringify({ text }) }).then(toMessage),
 
+    sendVoice: (matchId, mediaKey, duration) =>
+      request<RawMessage>(`/matches/${matchId}/messages`, {
+        method: 'POST',
+        body: JSON.stringify({ kind: 'voice', mediaKey, duration }),
+      }).then(toMessage),
+
     async getUser(id) {
       return toUser(await request<RawUser>(`/users/${id}`));
     },

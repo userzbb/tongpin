@@ -1,11 +1,13 @@
 import React, { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import { Image, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { ChevronLeft } from 'lucide-react-native';
+import { ChevronLeft, ImagePlus, X } from 'lucide-react-native';
+import * as ImagePicker from 'expo-image-picker';
 import { colors, radius } from '../theme';
 import { Chip, Txt } from '../components/ui';
 import { Failure, Loading } from '../components/states';
 import { api, useAction, useResource } from '../api';
+import { uploadPhoto } from '../api/upload';
 import { interests } from '../data';
 import type { RootProps } from '../navigation';
 
@@ -14,6 +16,29 @@ export default function EditProfile({ navigation }: RootProps<'EditProfile'>) {
   const [name, setName] = useState<string | null>(null);
   const [bio, setBio] = useState<string | null>(null);
   const [tags, setTags] = useState<string[] | null>(null);
+  const photos = useResource(() => api.getPhotos(), []);
+  const [uploading, setUploading] = useState(false);
+  const [photoError, setPhotoError] = useState<string | null>(null);
+
+  const pickPhoto = async () => {
+    setPhotoError(null);
+    const picked = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.8 });
+    if (picked.canceled) return;
+    setUploading(true);
+    try {
+      await uploadPhoto(picked.assets[0].uri, picked.assets[0].mimeType ?? 'image/jpeg');
+      photos.reload();
+    } catch (e) {
+      setPhotoError(e instanceof Error ? e.message : '上传失败');
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const removePhoto = async (id: string) => {
+    await api.deletePhoto(id);
+    photos.reload();
+  };
 
   const me = meRes.data;
   const draftName = name ?? me?.name ?? '';
@@ -68,6 +93,36 @@ export default function EditProfile({ navigation }: RootProps<'EditProfile'>) {
             {save.error}
           </Txt>
         ) : null}
+
+        <View style={{ gap: 9 }}>
+          <Txt size={12} weight="600" color={colors.ink3}>
+            照片（第一张作为头像）
+          </Txt>
+          <View style={styles.photoGrid}>
+            {(photos.data ?? []).map((photo) => (
+              <View key={photo.id} style={styles.photoTile}>
+                <Image source={{ uri: photo.url }} style={styles.photo} resizeMode="cover" />
+                <Pressable style={styles.removePhoto} onPress={() => removePhoto(photo.id)} accessibilityRole="button" accessibilityLabel="删除照片">
+                  <X size={12} color="#FFFFFF" />
+                </Pressable>
+                {photo.state !== 'approved' ? (
+                  <View style={styles.photoState}>
+                    <Txt size={9} color="#FFFFFF">审核中</Txt>
+                  </View>
+                ) : null}
+              </View>
+            ))}
+            <Pressable style={styles.addPhoto} onPress={pickPhoto} accessibilityRole="button" accessibilityLabel="添加照片">
+              <ImagePlus size={20} color={colors.ink3} />
+              <Txt size={10} color={colors.ink3}>{uploading ? '上传中' : '添加'}</Txt>
+            </Pressable>
+          </View>
+          {photoError ? (
+            <Txt size={11} color={colors.danger}>
+              {photoError}
+            </Txt>
+          ) : null}
+        </View>
 
         <View style={{ gap: 8 }}>
           <Txt size={12} weight="600" color={colors.ink3}>
@@ -145,4 +200,38 @@ const styles = StyleSheet.create({
   },
   textarea: { minHeight: 96, textAlignVertical: 'top' },
   tags: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  photoGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  photoTile: { width: 96, height: 120, borderRadius: 12, overflow: 'hidden', backgroundColor: colors.surface },
+  photo: { width: '100%', height: '100%' },
+  removePhoto: {
+    position: 'absolute',
+    top: 6,
+    right: 6,
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    backgroundColor: 'rgba(0,0,0,0.55)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  photoState: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    paddingVertical: 3,
+    backgroundColor: 'rgba(0,0,0,0.55)',
+    alignItems: 'center',
+  },
+  addPhoto: {
+    width: 96,
+    height: 120,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderStyle: 'dashed',
+    borderColor: colors.line,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
 });

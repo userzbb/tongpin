@@ -359,7 +359,19 @@ wss://host/ws?token=<accessToken>
 
 连不上就退化为进页拉取；客户端在聊天页订阅，收到本会话的 `message.new` 直接重拉。
 
-## 13. 消息删除与会话清空
+## 13. 语音
+
+```
+POST /matches/:id/messages
+  { "kind": "voice", "mediaKey": "<key>", "duration": 7 }
+  → { kind: "voice", duration: "0:07", status: "pending" }
+```
+
+- 音频与图片同一条上传链路（presign → PUT → key）。
+- 音频没有机审模型，统一进入 `review`：**发送者可见、对方不可见**，待人审放行。
+- `GET /matches/:id` 返回 `mediaUrl`，客户端直接播放。
+
+## 14. 消息删除与会话清空
 
 ```
 DELETE /messages/:id        → 204（只能删自己发的，软删）

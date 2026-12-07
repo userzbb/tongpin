@@ -1,5 +1,6 @@
 import type { WebSocket } from 'ws';
 import { query } from './db.ts';
+import { pushToUser } from './push.ts';
 
 const clients = new Map<string, Set<WebSocket>>();
 
@@ -38,6 +39,10 @@ export async function notify(
     [userId, kind, title, body, JSON.stringify(data)],
   );
   emit(userId, 'notification.new', { kind, title, body, data });
+  // 推送失败不影响主流程
+  void pushToUser(userId, title, body, data).catch((e: unknown) => {
+    console.error('[push] failed', e);
+  });
 }
 
 export function onlineCount(): number {
