@@ -6,6 +6,7 @@
 |---|---|---|
 | `.github/workflows/ci.yml` | push main / PR / 手动 | 三个并行 job |
 | `.github/workflows/android.yml` | 手动 / 推 `v*` tag | EAS 云构建 APK/AAB |
+| `.github/workflows/release.yml` | 推 `v*` tag / 手动 | GitHub runner 本地编译 APK → 创建 Release 并附产物 |
 
 ### ci.yml 的三个 job
 
@@ -38,6 +39,30 @@ git tag v1.0.0 && git push origin v1.0.0
 ```
 
 构建在 EAS 云端跑，本机不需要 Android SDK；产物在 expo.dev 控制台，`eas submit` 可直传商店。
+
+## 发 Release
+
+```bash
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+`release.yml` 会：
+
+1. 用 runner 自带的 Android SDK + JDK 17，`expo prebuild` 生成原生工程；
+2. `./gradlew assembleRelease` 编译 APK；
+3. 重命名为 `tongpin-v1.0.0.apk`，附 SHA256；
+4. `softprops/action-gh-release` 创建 Release，正文里写明签名方式与安装须知。
+
+产物同时作为 workflow artifact 保留 14 天。
+
+### 签名说明（重要）
+
+RN 模板的 `release` 构建默认用 **debug keystore** 签名——能装、能测，**不能上架**。
+正式发布走两条路之一：
+
+- `android.yml` 的 EAS 构建（EAS 托管 keystore，产出 AAB）；
+- 自建 keystore：把 `ANDROID_KEYSTORE_BASE64`、别名、密码存进 Secrets，在 prebuild 后写 `signingConfigs.release`，再 `assembleRelease`。
 
 ## 还没接的 CD
 
