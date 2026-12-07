@@ -1,6 +1,7 @@
 import { Hono, type Context } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { serve } from '@hono/node-server';
+import { WebSocketServer } from 'ws';
 import { cors } from 'hono/cors';
 import { z } from 'zod';
 import { randomInt } from 'node:crypto';
@@ -11,6 +12,7 @@ import { isProduction, smsProvider } from './sms.ts';
 import { moderationProvider } from './moderation.ts';
 import { createUpload, storage, uploadRoot, verifyUploadToken } from './media.ts';
 import { decodeGeohashCenter, distanceMeters, encodeGeohash } from './geo.ts';
+import { emit, notify, register, unregister } from './realtime.ts';
 
 await seed();
 
@@ -31,6 +33,7 @@ type UserRow = {
   avatar_url: string | null;
   verified_at: string | null;
   last_seen_at: string;
+  member_until: string | null;
   tags: string[] | null;
   score: number | null;
   distance_m: number | null;
@@ -63,7 +66,7 @@ const toUser = (row: UserRow, hideDistance = false) => ({
 
 const USER_SELECT = `
   select u.id, u.nickname, u.birthday, u.city, u.district, u.job, u.mbti, u.bio, u.avatar_url,
-         u.verified_at, u.last_seen_at,
+         u.verified_at, u.last_seen_at, u.member_until,
          coalesce((select array_agg(tag order by tag) from user_interests i where i.user_id = u.id), '{}') as tags
     from users u`;
 
@@ -113,6 +116,14 @@ async function userWithScore(viewer: string, peer: string) {
   return toUser(row, prefs.hideDistance);
 }
 
+async function isMember(userId: string): Promise<boolean> {
+  const row = await one<{ active: boolean }>(
+    'select (member_until is not null and member_until > now()) as active from users where id = $1::uuid',
+    [userId],
+  );
+  return Boolean(row?.active);
+}
+
 async function meDto(userId: string) {
   const row = await one<UserRow>(`${USER_SELECT} where u.id = $1::uuid`, [userId]);
   if (!row) throw fail('NOT_FOUND', '用户不存在');
@@ -133,7 +144,7 @@ async function meDto(userId: string) {
     mbti: row.mbti ?? '',
     photo: row.avatar_url,
     verified: Boolean(row.verified_at),
-    memberUntil: null as string | null,
+    memberUntil: row.member_until,
     likesReceived: counts?.likes ?? 0,
     matches: counts?.matches ?? 0,
     visitors: counts?.visitors ?? 0,
@@ -506,6 +517,8 @@ app.post('/v1/likes', async (c) => {
      returning id`,
     [me, body.userId],
   );
+  emit(body.userId, 'match.new', { matchId: created?.id, from: me });
+  await notify(body.userId, 'match', '有人和你同频了', '现在可以开始聊天', { matchId: created?.id });
   return c.json({ matched: true, matchId: created?.id ?? null, user: peer });
 });
 
@@ -526,10 +539,13 @@ app.get('/v1/likes/received', async (c) => {
       order by l.created_at desc`,
     [me],
   );
-  // 非会员只给 2 个身份，其余锁卡（会员态由付费服务决定，这里先固定）
-  const unlocked = new Set(rows.slice(0, 2).map((r) => r.id));
+  const filter = c.req.query('filter') ?? 'all';
+  const filtered = filter === 'super' ? rows.filter((r) => r.kind === 'super') : rows;
+  // 会员全解锁；非会员只解 2 个身份
+  const member = await isMember(me);
+  const unlocked = new Set((member ? filtered : filtered.slice(0, 2)).map((r) => r.id));
   const items = [];
-  for (const row of rows) {
+  for (const row of filtered) {
     const user = unlocked.has(row.id) ? await userWithScore(me, row.peer_id) : null;
     items.push({ id: row.id, user, at: new Date(row.created_at).toLocaleString('zh-CN'), kind: row.kind, locked: !user });
   }
@@ -656,6 +672,15 @@ app.post('/v1/matches/:id/messages', async (c) => {
   }
   await query('update matches set last_message_at = now() where id = $1::uuid', [matchId]);
 
+  const peer = await one<{ peer_id: string }>(
+    `select case when user_a = $2::uuid then user_b else user_a end as peer_id from matches where id = $1::uuid`,
+    [matchId, me],
+  );
+  if (peer?.peer_id) {
+    emit(peer.peer_id, 'message.new', { matchId, text: body.text, from: me });
+    await notify(peer.peer_id, 'message', '新消息', body.text.slice(0, 40), { matchId });
+  }
+
   return c.json({
     id: row.id,
     matchId,
@@ -716,6 +741,203 @@ app.post('/v1/blocks', async (c) => {
   return c.body(null, 204);
 });
 
+// ---------- 媒体上传 ----------
+
+app.post('/v1/uploads/presign', async (c) => {
+  const me = await authed(c);
+  const { contentType } = z.object({ contentType: z.string() }).parse(await c.req.json());
+  const driver = storage();
+  const upload = createUpload(driver, me, contentType);
+  const origin = new URL(c.req.url).origin;
+  return c.json({ ...upload, uploadUrl: `${origin}${upload.uploadUrl}`, publicUrl: `${origin}${upload.publicUrl}` });
+});
+
+app.put('/v1/uploads/put', async (c) => {
+  const key = c.req.query('key') ?? '';
+  const token = c.req.query('token') ?? '';
+  const driver = storage();
+  if (!key || !verifyUploadToken(driver, token, key)) throw fail('UNAUTHORIZED', '上传链接无效或已过期');
+
+  const contentType = c.req.header('content-type') ?? 'application/octet-stream';
+  const body = new Uint8Array(await c.req.arrayBuffer());
+  await driver.put(key, body, contentType);
+  return c.json({ key, url: `/files/${key}`, bytes: body.byteLength });
+});
+
+app.get('/files/:key{.+}', async (c) => {
+  const key = decodeURIComponent(c.req.param('key'));
+  const file = await storage().get(key);
+  if (!file) return c.notFound();
+  const buffer = new ArrayBuffer(file.body.byteLength);
+  new Uint8Array(buffer).set(file.body);
+  return new Response(buffer, {
+    headers: { 'content-type': file.contentType, 'cache-control': 'public, max-age=86400' },
+  });
+});
+
+// ---------- 我的照片 ----------
+
+const photoDto = (row: { id: string; url: string; position: number; review_state: string }) => ({
+  id: row.id,
+  url: row.url.startsWith('/') ? row.url : `/files/${row.url}`,
+  position: row.position,
+  state: row.review_state,
+});
+
+app.get('/v1/me/photos', async (c) => {
+  const me = await authed(c);
+  const rows = await query<{ id: string; url: string; position: number; review_state: string }>(
+    `select id::text, url, position, review_state from user_photos
+      where user_id = $1::uuid order by position`,
+    [me],
+  );
+  return c.json(rows.map(photoDto));
+});
+
+app.post('/v1/me/photos', async (c) => {
+  const me = await authed(c);
+  const { key } = z.object({ key: z.string().min(3) }).parse(await c.req.json());
+  if (!key.startsWith(`${me}/`)) throw fail('FORBIDDEN', '只能上传到自己的目录');
+
+  const provider = moderationProvider();
+  const verdict = await provider.classifyImage({ key, bytes: 0 });
+  if (verdict.verdict === 'block') throw Object.assign(new Error('图片未通过审核'), { code: 'CONTENT_BLOCKED' });
+
+  const next = await one<{ position: number }>(
+    'select coalesce(max(position) + 1, 0) as position from user_photos where user_id = $1::uuid',
+    [me],
+  );
+  const row = await one<{ id: string; url: string; position: number; review_state: string }>(
+    `insert into user_photos (user_id, url, position, review_state)
+     values ($1::uuid,$2,$3,$4) returning id::text, url, position, review_state`,
+    [me, key, next?.position ?? 0, verdict.verdict === 'review' ? 'pending' : 'approved'],
+  );
+  await query(
+    `insert into moderation_results (target_kind, target_id, provider, verdict, score, labels)
+     values ('photo', $1, $2, $3, $4, $5::jsonb)`,
+    [row?.id ?? key, provider.name, verdict.verdict, verdict.score, JSON.stringify(verdict.labels)],
+  );
+  return c.json(row ? photoDto(row) : null);
+});
+
+app.delete('/v1/me/photos/:id', async (c) => {
+  const me = await authed(c);
+  await query('delete from user_photos where id = $1::uuid and user_id = $2::uuid', [c.req.param('id'), me]);
+  return c.body(null, 204);
+});
+
+// ---------- 会员 ----------
+
+const SKUS: Record<string, { cents: number; days: number; title: string }> = {
+  member_month: { cents: 2800, days: 30, title: '同频会员 · 月卡' },
+  member_year: { cents: 19800, days: 365, title: '同频会员 · 年卡' },
+};
+
+app.get('/v1/me/member', async (c) => {
+  const me = await authed(c);
+  const row = await one<{ member_until: string | null }>('select member_until from users where id = $1::uuid', [me]);
+  return c.json({ isMember: Boolean(row?.member_until && new Date(row.member_until) > new Date()), memberUntil: row?.member_until ?? null });
+});
+
+app.post('/v1/orders', async (c) => {
+  const me = await authed(c);
+  const { sku } = z.object({ sku: z.string() }).parse(await c.req.json());
+  const item = SKUS[sku];
+  if (!item) throw fail('BAD_REQUEST', '未知商品');
+
+  const provider = process.env.PAYMENT_PROVIDER ?? 'mock';
+  const order = await one<{ id: string; created_at: string }>(
+    `insert into orders (user_id, sku, amount_cents, provider) values ($1::uuid,$2,$3,$4)
+     returning id::text, created_at`,
+    [me, sku, item.cents, provider],
+  );
+  return c.json({ orderId: order?.id, sku, amountCents: item.cents, title: item.title, provider, status: 'pending' });
+});
+
+app.post('/v1/orders/:id/pay', async (c) => {
+  const me = await authed(c);
+  const order = await one<{ id: string; sku: string; status: string }>(
+    'select id::text, sku, status from orders where id = $1::uuid and user_id = $2::uuid',
+    [c.req.param('id'), me],
+  );
+  if (!order) throw fail('NOT_FOUND', '订单不存在');
+  if (order.status === 'paid') throw fail('CONFLICT', '订单已支付');
+
+  const provider = process.env.PAYMENT_PROVIDER ?? 'mock';
+  if (provider !== 'mock') {
+    throw fail('BAD_REQUEST', `PAYMENT_PROVIDER=${provider} 未实现：请在 server/src/payment.ts 接入支付宝/微信`);
+  }
+
+  const item = SKUS[order.sku];
+  await query("update orders set status = 'paid', paid_at = now() where id = $1::uuid", [order.id]);
+  const updated = await one<{ member_until: string }>(
+    `update users
+        set member_until = greatest(coalesce(member_until, now()), now()) + ($2 || ' days')::interval
+      where id = $1::uuid returning member_until`,
+    [me, String(item.days)],
+  );
+  await notify(me, 'system', '会员已开通', `${item.title}，有效期至 ${updated?.member_until ?? ''}`, { sku: order.sku });
+  return c.json({ isMember: true, memberUntil: updated?.member_until ?? null });
+});
+
+// ---------- 通知 ----------
+
+app.get('/v1/notifications', async (c) => {
+  const me = await authed(c);
+  const rows = await query<{ id: string; kind: string; title: string; body: string | null; read_at: string | null; created_at: string }>(
+    `select id::text, kind, title, body, read_at, created_at from notifications
+      where user_id = $1::uuid order by created_at desc limit 50`,
+    [me],
+  );
+  return c.json(rows.map((row) => ({ ...row, read: Boolean(row.read_at) })));
+});
+
+app.post('/v1/notifications/read', async (c) => {
+  const me = await authed(c);
+  await query('update notifications set read_at = now() where user_id = $1::uuid and read_at is null', [me]);
+  return c.body(null, 204);
+});
+
+// ---------- 消息删除与会话清空 ----------
+
+app.delete('/v1/messages/:id', async (c) => {
+  const me = await authed(c);
+  const row = await one<{ id: string; match_id: string }>(
+    'select id::text, match_id from messages where id = $1::uuid and sender_id = $2::uuid',
+    [c.req.param('id'), me],
+  );
+  if (!row) throw fail('NOT_FOUND', '消息不存在或不是你的');
+  await query('update messages set deleted_at = now() where id = $1::uuid', [row.id]);
+  return c.body(null, 204);
+});
+
+app.post('/v1/matches/:id/clear', async (c) => {
+  const me = await authed(c);
+  const match = await one('select 1 from matches where id = $1::uuid and (user_a = $2::uuid or user_b = $2::uuid)', [
+    c.req.param('id'),
+    me,
+  ]);
+  if (!match) throw fail('NOT_FOUND', '会话不存在');
+  await query(
+    'insert into match_clears (match_id, user_id) values ($1::uuid,$2::uuid) on conflict (match_id, user_id) do update set cleared_at = now()',
+    [c.req.param('id'), me],
+  );
+  return c.body(null, 204);
+});
+
+// ---------- 设备 ----------
+
+app.post('/v1/devices', async (c) => {
+  const me = await authed(c);
+  const body = z.object({ token: z.string().min(8), platform: z.enum(['android', 'ios']) }).parse(await c.req.json());
+  await query(
+    `insert into devices (user_id, push_token, platform) values ($1::uuid,$2,$3)
+     on conflict (push_token) do update set user_id = excluded.user_id, last_seen = now()`,
+    [me, body.token, body.platform],
+  );
+  return c.body(null, 204);
+});
+
 // ---------- bootstrap ----------
 
 app.get('/v1/bootstrap', async (c) => {
@@ -746,5 +968,21 @@ app.get('/v1/bootstrap', async (c) => {
 });
 
 const port = Number(process.env.PORT ?? 8787);
-serve({ fetch: app.fetch, port });
-console.log(`同频 API on http://localhost:${port}/v1`);
+const server = serve({ fetch: app.fetch, port }, () => {
+  console.log(`同频 API on http://localhost:${port}/v1`);
+});
+
+// 实时通道：wss://host/ws?token=<accessToken>
+// serve() 的返回类型含 http2 变体；这里实际是 http.Server
+const wss = new WebSocketServer({ server: server as unknown as import('node:http').Server });
+wss.on('connection', (ws, req) => {
+  const token = new URL(req.url ?? '/', 'http://localhost').searchParams.get('token') ?? '';
+  const claims = verifyAccess(token);
+  if (!claims) {
+    ws.close(4001, 'unauthorized');
+    return;
+  }
+  register(claims.sub, ws);
+  ws.on('close', () => unregister(claims.sub, ws));
+  ws.send(JSON.stringify({ event: 'ready', data: { userId: claims.sub } }));
+});

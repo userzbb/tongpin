@@ -303,3 +303,65 @@ wss://ws.tongpin.app/v1?accessToken=<jwt>
 | 进聊天 | 1（`/matches/:id`） |
 | 发消息 | 每条 1 次 POST，收消息走 WS |
 | 5 分钟典型会话 | ≈ 12 个 REST + 1 条 WS |
+
+---
+
+## 9. 媒体上传
+
+两步走：先要签名，再直传对象存储（开发期落本地磁盘，接口一致）。
+
+```
+POST /uploads/presign   { contentType: "image/jpeg" }
+  → { key, uploadUrl, publicUrl, expiresIn: 600 }
+PUT  {uploadUrl}        <二进制>
+  → { key, url: "/files/<key>", bytes }
+GET  /files/<key>       → 图片/音频二进制
+```
+
+- `key` 必须形如 `<userId>/<uuid>.<ext>`，服务端校验前缀，防止写到别人目录。
+- 签名是 `过期时间.HMAC(key|exp)`，10 分钟有效；过期或伪造返回 401。
+- 图片审核：`POST /me/photos { key }` 时调 `classifyImage`，`block` 直接 422，`review` 落 `pending`（对方不可见）。
+
+## 10. 会员
+
+```
+GET  /me/member            → { isMember, memberUntil }
+POST /orders               { sku: "member_month" | "member_year" }
+                           → { orderId, amountCents, title, status: "pending" }
+POST /orders/:id/pay       → { isMember: true, memberUntil }
+```
+
+- 支付走 `PAYMENT_PROVIDER` 适配器，默认 `mock`；填其它值时**显式报错**，不静默假装支付成功。
+- 会员权益：`GET /likes/received` 全解锁（非会员只解 2 个身份）。
+
+## 11. 通知
+
+```
+GET  /notifications        → [{ id, kind, title, body, read, created_at }]
+POST /notifications/read   → 204
+POST /devices              { token, platform }  // 推送 token 登记
+```
+
+kind：`like | match | message | system | moderation`。落库 + 实时推送双通道，离线也能补。
+
+## 12. 实时
+
+```
+wss://host/ws?token=<accessToken>
+```
+
+| 事件 | 载荷 |
+|---|---|
+| `ready` | `{ userId }` |
+| `message.new` | `{ matchId, text, from }` |
+| `match.new` | `{ matchId, from }` |
+| `notification.new` | `{ kind, title, body, data }` |
+
+连不上就退化为进页拉取；客户端在聊天页订阅，收到本会话的 `message.new` 直接重拉。
+
+## 13. 消息删除与会话清空
+
+```
+DELETE /messages/:id        → 204（只能删自己发的，软删）
+POST   /matches/:id/clear   → 204（只清自己这一侧的历史）
+```

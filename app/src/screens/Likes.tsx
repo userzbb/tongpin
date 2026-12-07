@@ -6,7 +6,7 @@ import { Crown, Heart, Lock, SlidersHorizontal } from 'lucide-react-native';
 import { colors, gradients, radius, shadow } from '../theme';
 import { Txt } from '../components/ui';
 import { Image } from 'react-native';
-import { api, useRefreshOnFocus, useResource } from '../api';
+import { api, useAction, useRefreshOnFocus, useResource } from '../api';
 import { Failure, Loading } from '../components/states';
 import type { TabProps } from '../navigation';
 
@@ -19,6 +19,13 @@ const segments = [
 export default function Likes({ navigation }: TabProps<'Likes'>) {
   const [tab, setTab] = useState('all');
   const likes = useResource(() => api.getReceivedLikes(), []);
+  const [notice, setNotice] = useState<string | null>(null);
+  const buy = useAction(async () => {
+    const order = await api.createOrder('member_month');
+    const result = await api.payOrder(order.orderId);
+    setNotice(result.isMember ? `已开通会员，有效期至 ${result.memberUntil?.slice(0, 10)}` : '开通失败');
+    likes.reload();
+  });
   useRefreshOnFocus(likes.reload);
   const incoming = likes.data ?? [];
 
@@ -123,7 +130,15 @@ export default function Likes({ navigation }: TabProps<'Likes'>) {
       </ScrollView>
       )}
 
-      <Pressable style={styles.banner} onPress={() => navigation.navigate('Settings')}>
+      {notice ? (
+        <View style={{ paddingHorizontal: 24, paddingBottom: 8 }}>
+          <Txt size={12} color={colors.ink2}>
+            {notice}
+          </Txt>
+        </View>
+      ) : null}
+
+      <Pressable style={styles.banner} onPress={() => buy.run()} accessibilityRole="button">
         <LinearGradient colors={gradients.member} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.bannerGradient}>
           <View style={styles.crown}>
             <Crown size={18} color={colors.gold} />
@@ -138,7 +153,7 @@ export default function Likes({ navigation }: TabProps<'Likes'>) {
           </View>
           <View style={styles.bannerCta}>
             <Txt size={12} weight="600" color="#3B2A0A">
-              开通
+              {buy.pending ? '处理中' : '开通'}
             </Txt>
           </View>
         </LinearGradient>

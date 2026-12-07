@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   KeyboardAvoidingView,
   Platform,
@@ -23,7 +23,8 @@ import {
 } from 'lucide-react-native';
 import { colors, gradients } from '../theme';
 import { Avatar, Txt } from '../components/ui';
-import { api, useResource, type ChatMessage } from '../api';
+import { api, realtimeUrl, useResource, type ChatMessage } from '../api';
+import { accessTokenValue } from '../api/tokens';
 import { Failure, Loading } from '../components/states';
 import type { RootProps } from '../navigation';
 
@@ -43,6 +44,36 @@ export default function Chat({ navigation, route }: RootProps<'Chat'>) {
   useEffect(() => {
     if (match.data) setMessages(match.data.messages);
   }, [match.data]);
+
+  // 实时：对方发来的消息直接重拉会话（reload 走 ref，避免每次数据变化都重连）
+  const reloadRef = useRef(match.reload);
+  reloadRef.current = match.reload;
+
+  useEffect(() => {
+    if (!realtimeUrl) return;
+    let socket: WebSocket | null = null;
+    let disposed = false;
+
+    void (async () => {
+      const token = await accessTokenValue();
+      if (!token || disposed) return;
+      socket = new WebSocket(`${realtimeUrl}?token=${encodeURIComponent(token)}`);
+      socket.onmessage = (event) => {
+        try {
+          const payload = JSON.parse(String(event.data)) as { event: string; data?: { matchId?: string } };
+          if (payload.event === 'message.new' && payload.data?.matchId === matchId) reloadRef.current();
+        } catch {
+          // 忽略非法帧
+        }
+      };
+    })();
+
+    return () => {
+      disposed = true;
+      socket?.close();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [matchId]);
 
   const send = async () => {
     const text = draft.trim();

@@ -91,4 +91,15 @@ export type Bootstrap = {
   unread: number;
 };
 
+export type PhotoItem = { id: string; url: string; position: number; state: string };
+
+export type NotificationItem = {
+  id: string;
+  kind: 'like' | 'match' | 'message' | 'system' | 'moderation';
+  title: string;
+  body: string | null;
+  read: boolean;
+  created_at: string;
+};
+
 export type ApiError = { code: string; message: string };

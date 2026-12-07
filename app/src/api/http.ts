@@ -1,4 +1,4 @@
-import type { Photo, User, ChatMessage, Conversation, ReceivedLike, Me, Prefs, Consents, FeedPage } from './types';
+import type { Photo, User, ChatMessage, Conversation, ReceivedLike, Me, Prefs, Consents, FeedPage, NotificationItem, PhotoItem } from './types';
 import { clearTokens, loadTokens, refreshTokenValue, saveTokens, type TokenPair } from './tokens';
 import type { Api } from './contract';
 
@@ -25,6 +25,7 @@ export class HttpError extends Error {
 
 /** 与 mock 实现同一接口；页面不知道数据来自哪。 */
 export function createHttpApi(baseUrl: string): Api {
+  const ORIGIN = new URL(baseUrl).origin;
   let refreshing: Promise<TokenPair | null> | null = null;
 
   async function send<T>(path: string, init: RequestInit, accessToken: string | null): Promise<{ status: number; body: unknown }> {
@@ -203,5 +204,41 @@ export function createHttpApi(baseUrl: string): Api {
     },
 
     updateLocation: (payload) => request('/me/location', { method: 'POST', body: JSON.stringify(payload) }),
+
+    getPhotos: async () => {
+      const rows = await request<PhotoItem[]>('/me/photos');
+      return rows.map((row) => ({ ...row, url: row.url.startsWith('http') ? row.url : `${ORIGIN}${row.url}` }));
+    },
+
+    addPhoto: async (key) => {
+      const row = await request<PhotoItem | null>('/me/photos', { method: 'POST', body: JSON.stringify({ key }) });
+      return row ? { ...row, url: row.url.startsWith('http') ? row.url : `${ORIGIN}${row.url}` } : null;
+    },
+
+    deletePhoto: async (id) => {
+      await request(`/me/photos/${id}`, { method: 'DELETE' });
+    },
+
+    presignUpload: (contentType) => request('/uploads/presign', { method: 'POST', body: JSON.stringify({ contentType }) }),
+
+    getNotifications: () => request<NotificationItem[]>('/notifications'),
+
+    markNotificationsRead: async () => {
+      await request('/notifications/read', { method: 'POST' });
+    },
+
+    getMember: () => request('/me/member'),
+
+    createOrder: (sku) => request('/orders', { method: 'POST', body: JSON.stringify({ sku }) }),
+
+    payOrder: (orderId) => request(`/orders/${orderId}/pay`, { method: 'POST' }),
+
+    deleteMessage: async (id) => {
+      await request(`/messages/${id}`, { method: 'DELETE' });
+    },
+
+    clearMatch: async (matchId) => {
+      await request(`/matches/${matchId}/clear`, { method: 'POST' });
+    },
   };
 }

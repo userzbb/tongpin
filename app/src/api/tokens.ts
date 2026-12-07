@@ -31,6 +31,10 @@ export async function clearTokens(): Promise<void> {
   await AsyncStorage.removeItem(KEY);
 }
 
+export async function accessTokenValue(): Promise<string | null> {
+  return (await loadTokens())?.accessToken ?? null;
+}
+
 export async function refreshTokenValue(): Promise<string | null> {
   return (await loadTokens())?.refreshToken ?? null;
 }

@@ -6,6 +6,7 @@ export type RootStackParamList = {
   Login: undefined;
   Consent: undefined;
   Location: undefined;
+  Notifications: undefined;
   Interests: undefined;
   Main: undefined;
   Chat: { name: string; matchId: string };

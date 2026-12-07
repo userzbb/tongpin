@@ -7,6 +7,8 @@ import type {
   FeedPage,
   LikeResult,
   Me,
+  NotificationItem,
+  PhotoItem,
   Prefs,
   ReceivedLike,
   User,
@@ -63,6 +65,22 @@ export interface Api {
   block(userId: string): Promise<void>;
   /** 20. POST /me/delete —— 注销账号，服务端擦除资料并吊销所有会话 */
   deleteAccount(): Promise<void>;
+  /** 22. 照片：预签名上传后登记 */
+  getPhotos(): Promise<PhotoItem[]>;
+  addPhoto(key: string): Promise<PhotoItem | null>;
+  deletePhoto(id: string): Promise<void>;
+  /** 23. 预签名上传 */
+  presignUpload(contentType: string): Promise<{ key: string; uploadUrl: string; publicUrl: string }>;
+  /** 24. 通知 */
+  getNotifications(): Promise<NotificationItem[]>;
+  markNotificationsRead(): Promise<void>;
+  /** 25. 会员 */
+  getMember(): Promise<{ isMember: boolean; memberUntil: string | null }>;
+  createOrder(sku: 'member_month' | 'member_year'): Promise<{ orderId: string; amountCents: number; title: string; status: string }>;
+  payOrder(orderId: string): Promise<{ isMember: boolean; memberUntil: string | null }>;
+  /** 26. 消息删除 / 会话清空 */
+  deleteMessage(id: string): Promise<void>;
+  clearMatch(matchId: string): Promise<void>;
   /** 21. POST /me/location —— 经纬度只用于算网格，服务端不落库 */
   updateLocation(payload: { lat: number; lng: number; city?: string; district?: string }): Promise<{
     city: string | null;

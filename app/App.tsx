@@ -12,6 +12,7 @@ import type { RootStackParamList, TabParamList } from './src/navigation';
 import Login from './src/screens/Login';
 import Consent from './src/screens/Consent';
 import LocationScreen from './src/screens/Location';
+import Notifications from './src/screens/Notifications';
 import Interests from './src/screens/Interests';
 import Discover from './src/screens/Discover';
 import Likes from './src/screens/Likes';
@@ -54,6 +55,7 @@ export default function App() {
           <Stack.Screen name="Login" component={Login} />
           <Stack.Screen name="Consent" component={Consent} />
           <Stack.Screen name="Location" component={LocationScreen} />
+          <Stack.Screen name="Notifications" component={Notifications} />
           <Stack.Screen name="Interests" component={Interests} />
           <Stack.Screen name="Main" component={MainTabs} />
           <Stack.Screen name="Chat" component={Chat} />

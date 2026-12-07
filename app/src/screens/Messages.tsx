@@ -29,7 +29,9 @@ export default function Messages({ navigation }: TabProps<'Messages'>) {
         </Txt>
         <View style={{ flexDirection: 'row', gap: 16, alignItems: 'center' }}>
           <SquarePen size={20} color={colors.ink2} />
-          <Bell size={21} color={colors.ink2} />
+          <Pressable onPress={() => navigation.navigate('Notifications')} accessibilityRole="button" accessibilityLabel="通知">
+            <Bell size={21} color={colors.ink2} />
+          </Pressable>
         </View>
       </View>
 

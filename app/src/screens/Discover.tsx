@@ -122,7 +122,7 @@ export default function Discover({ navigation }: TabProps<'Discover'>) {
           >
             <SlidersHorizontal size={22} color={colors.ink} />
           </Pressable>
-          <Pressable onPress={() => navigation.navigate('Messages')} hitSlop={10} accessibilityRole="button" accessibilityLabel="消息">
+          <Pressable onPress={() => navigation.navigate('Notifications')} hitSlop={10} accessibilityRole="button" accessibilityLabel="通知">
             <Bell size={22} color={colors.ink} />
             <View style={styles.bellDot} />
           </Pressable>

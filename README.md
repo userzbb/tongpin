@@ -61,6 +61,10 @@ cd db && npm i @electric-sql/pglite && node verify.mjs
 | 内容审核 | 完成：落库 `pending` → 规则引擎 → `approved` / `rejected`；硬违规返回 `422 CONTENT_BLOCKED` |
 | 举报 / 拉黑 | 完成：他人主页「…」→ 举报（资料造假/骚扰）/ 拉黑并解除匹配；拉黑后 feed、喜欢列表、会话全部过滤 |
 | 位置与同城 | 完成：前台一次性取坐标 → geohash(6) 落库（不存经纬度）→ 网格中心 haversine 算距离；同城开关、城市选择、隐藏距离、拒绝授权降级。见 `docs/geo.md` |
+| 照片 | 服务端完成：预签名直传、照片增删查、机审 provider；客户端上传 UI 未接 |
+| 会员 | 完成：下单→支付（mock provider）→ 权益生效，非会员只看 2 个喜欢 |
+| 通知 | 完成：落库 + WS 推送，客户端通知列表与已读 |
+| 实时 | 完成：`ws://host/ws?token=`，`message.new` / `match.new` / `notification.new`；聊天页订阅并重拉 |
 | 深色模式 | 令牌已备，未接线 |
 | 实名认证 | 只有状态位，流程未做 |
 

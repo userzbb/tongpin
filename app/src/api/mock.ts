@@ -2,6 +2,8 @@ import { photos } from '../assets';
 import type { Api } from './contract';
 import type {
   ChatMessage,
+  NotificationItem,
+  PhotoItem,
   Consents,
   Conversation,
   Me,
@@ -214,6 +216,57 @@ export function createMockApi(): Api {
 
     async deleteAccount() {
       await wait(200);
+    },
+
+    async getPhotos() {
+      await wait(120);
+      return [] as PhotoItem[];
+    },
+
+    async addPhoto() {
+      await wait(150);
+      return null;
+    },
+
+    async deletePhoto() {
+      await wait(80);
+    },
+
+    async presignUpload() {
+      await wait(120);
+      return { key: 'mock/key.jpg', uploadUrl: 'mock', publicUrl: 'mock' };
+    },
+
+    async getNotifications() {
+      await wait(140);
+      return [] as NotificationItem[];
+    },
+
+    async markNotificationsRead() {
+      await wait(60);
+    },
+
+    async getMember() {
+      await wait(80);
+      return { isMember: false, memberUntil: null };
+    },
+
+    async createOrder() {
+      await wait(150);
+      return { orderId: 'mock-order', amountCents: 2800, title: '同频会员 · 月卡', status: 'pending' };
+    },
+
+    async payOrder() {
+      await wait(200);
+      return { isMember: true, memberUntil: new Date(Date.now() + 30 * 864e5).toISOString() };
+    },
+
+    async deleteMessage() {
+      await wait(80);
+    },
+
+    async clearMatch() {
+      await wait(80);
     },
 
     async updateLocation(payload) {
