@@ -206,12 +206,14 @@ app.post('/v1/auth/sms/code', async (c) => {
     throw Object.assign(new Error(`请 ${wait} 秒后再试`), { code: 'TOO_MANY_REQUESTS' });
   }
 
-  const code = isProduction() ? String(randomInt(100000, 999999)) : '123456';
+  // 本地/演示容器可以显式打开；生产不设这个变量 → 真随机码，且不回传
+  const allowDevCode = process.env.ALLOW_DEV_CODE === 'true' || !isProduction();
+  const code = allowDevCode ? '123456' : String(randomInt(100000, 999999));
   await storeOtp(hash, code);
   await smsProvider().send(phone, code);
 
   // 开发环境把码回给前端，方便自动化；生产绝不返回
-  return c.json({ sent: true, ...(isProduction() ? {} : { devCode: code, note: OTP_CODE_TTL_NOTE }) });
+  return c.json({ sent: true, ...(allowDevCode ? { devCode: code, note: OTP_CODE_TTL_NOTE } : {}) });
 });
 
 app.post('/v1/auth/sms/verify', async (c) => {
