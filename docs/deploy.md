@@ -81,17 +81,29 @@ EXPO_PUBLIC_API_BASE=https://api.your-domain.com/v1 \
 
 注意：`EXPO_PUBLIC_*` 在构建时内联，**不同环境要各自构建一次**。
 
-### 方式二：本地出包
+### 方式二：本地出包（Windows 已验证）
 
-```bash
-# 需要 JDK 17 + Android SDK 34，并设好 ANDROID_HOME
-cd app
-npx expo prebuild --platform android
-cd android && ./gradlew assembleRelease
-# 产物：android/app/build/outputs/apk/release/app-release.apk
+```bat
+:: 需要 JDK 17 + Android SDK（本机：D:\ProgramData\Android\Sdk）
+set JAVA_HOME=D:\path\to\jdk-17
+set ANDROID_HOME=D:\ProgramData\Android\Sdk
+cd app && npx expo prebuild --platform android
+cd android && gradlew.bat assembleRelease
+:: 产物：app\android\app\build\outputs\apk\release\app-release.apk
 ```
 
-当前机器缺 SDK、Java 版本也不对，这条路没跑通。
+实测：**83MB，9 分 9 秒**，包名 `app.tongpin.dating`，minSdk 24 / targetSdk 36，
+权限含定位/相机/麦克风/通知，签名 `CN=Android Debug`。
+
+#### Windows 上的两个坑（都踩过）
+
+1. **JDK 版本**：系统装的是 JDK 26，Gradle 9 不认；必须指到 JDK 17。
+2. **路径 260 限制**：报 `ninja: error: Stat(...): Filename longer than 260 characters`。
+   - 原因：Android SDK 的 `cmake;3.22.1` 和 `cmake;3.31.5` **都捆绑 ninja 1.10.2**，
+     而长路径支持是 ninja **1.11** 才加的。
+   - 无效尝试：只开 `LongPathsEnabled=1`、只升级 CMake 版本——ninja 本身不认。
+   - 有效修法：换 ninja ≥1.11（`pip install ninja` 得到 1.13.2），覆盖
+     `%ANDROID_HOME%\cmake\<ver>\bin\ninja.exe`（原件留 `.bak`）。
 
 ### 上架前还需要
 

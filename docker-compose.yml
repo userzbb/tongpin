@@ -32,7 +32,8 @@ services:
       # 仅本地/演示：验证码固定 123456 并回传。生产环境不要设这一项
       ALLOW_DEV_CODE: ${ALLOW_DEV_CODE:-true}
     ports:
-      - '8787:8787'
+      # 绑 0.0.0.0 才能让同局域网的手机访问
+      - '0.0.0.0:8787:8787'
     volumes:
       - uploads:/data/uploads
 

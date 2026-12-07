@@ -35,3 +35,7 @@ Thumbs.db
 
 # 本地工具链（便携 JDK / SDK 脚本）
 .tools/
+
+# 安装包不入库（用 Release 发布）
+exports/release/*.apk
+exports/release/*.aab
