@@ -24,6 +24,10 @@ exports/            设计预览图、RN 截图
 ## 5 分钟跑起来
 
 ```bash
+# 0. 一键起全栈（Postgres + API）
+cp .env.example .env && docker compose up -d --build
+curl localhost:8787/health
+
 # 1. 只看 App（内存 mock，不需要后端）
 cd app && npm install && npx expo start        # 扫码进 Expo Go
 
@@ -46,6 +50,8 @@ cd db && npm i @electric-sql/pglite && node verify.mjs
 | [app/README.md](app/README.md) | 客户端结构、接口层、设计稿差异、验证记录 |
 | [server/README.md](server/README.md) | API 结构、环境变量、开发约定 |
 | [docs/geo.md](docs/geo.md) | 位置采集范围、距离算法与误差、同城筛选、为什么不做地图 |
+| [docs/deploy.md](docs/deploy.md) | docker compose / 托管平台、环境变量、App 打包、反向代理 |
+| [docs/payment.md](docs/payment.md) | 下单到回调的时序、微信 v3 签名与解密、幂等与对账 |
 | [db/README.md](db/README.md) | 表结构约定、如何应用到真库 |
 
 ## 现状

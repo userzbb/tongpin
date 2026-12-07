@@ -26,3 +26,9 @@ ios/
 Thumbs.db
 .idea/
 .vscode/
+
+# 本地数据与密钥
+.pgdata*/
+.uploads/
+.env
+.env.local

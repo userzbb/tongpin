@@ -5,11 +5,12 @@ import { WebSocketServer } from 'ws';
 import { cors } from 'hono/cors';
 import { z } from 'zod';
 import { randomInt } from 'node:crypto';
-import { one, query } from './db.ts';
+import { driverName, one, query } from './db.ts';
 import { seed } from './seed.ts';
 import { consumeOtp, issueRefresh, otpCooldown, phoneHash, revokeRefresh, rotateRefresh, signAccess, storeOtp, verifyAccess } from './auth.ts';
 import { isProduction, smsProvider } from './sms.ts';
 import { moderationProvider } from './moderation.ts';
+import { paymentProvider } from './payment.ts';
 import { createUpload, storage, uploadRoot, verifyUploadToken } from './media.ts';
 import { decodeGeohashCenter, distanceMeters, encodeGeohash } from './geo.ts';
 import { emit, notify, register, unregister } from './realtime.ts';
@@ -153,6 +154,11 @@ async function meDto(userId: string) {
 
 const app = new Hono();
 app.use('*', cors({ origin: '*' }));
+
+// 容器/负载均衡探针：不查库，只看进程与驱动
+app.get('/health', (c) =>
+  c.json({ ok: true, driver: driverName, payment: process.env.PAYMENT_PROVIDER ?? 'mock', uptime: process.uptime() }),
+);
 
 const errorCode = (err: unknown): string =>
   typeof err === 'object' && err !== null && 'code' in err && typeof err.code === 'string' ? err.code : 'INTERNAL';
@@ -869,45 +875,88 @@ app.get('/v1/me/member', async (c) => {
   return c.json({ isMember: Boolean(row?.member_until && new Date(row.member_until) > new Date()), memberUntil: row?.member_until ?? null });
 });
 
+async function settleOrder(orderId: string, providerRef: string): Promise<{ isMember: boolean; memberUntil: string | null }> {
+  const order = await one<{ id: string; user_id: string; sku: string; status: string }>(
+    'select id::text, user_id, sku, status from orders where id = $1::uuid',
+    [orderId],
+  );
+  if (!order) throw fail('NOT_FOUND', '订单不存在');
+  if (order.status === 'paid') {
+    const row = await one<{ member_until: string | null }>('select member_until from users where id = $1::uuid', [order.user_id]);
+    return { isMember: true, memberUntil: row?.member_until ?? null };
+  }
+
+  const item = SKUS[order.sku];
+  await query("update orders set status = 'paid', paid_at = now(), provider_ref = $2 where id = $1::uuid", [order.id, providerRef]);
+  const updated = await one<{ member_until: string }>(
+    `update users
+        set member_until = greatest(coalesce(member_until, now()), now()) + ($2 || ' days')::interval
+      where id = $1::uuid returning member_until`,
+    [order.user_id, String(item.days)],
+  );
+  await notify(order.user_id, 'system', '会员已开通', `${item.title}，有效期至 ${updated?.member_until ?? ''}`, { sku: order.sku });
+  return { isMember: true, memberUntil: updated?.member_until ?? null };
+}
+
 app.post('/v1/orders', async (c) => {
   const me = await authed(c);
   const { sku } = z.object({ sku: z.string() }).parse(await c.req.json());
   const item = SKUS[sku];
   if (!item) throw fail('BAD_REQUEST', '未知商品');
 
-  const provider = process.env.PAYMENT_PROVIDER ?? 'mock';
-  const order = await one<{ id: string; created_at: string }>(
-    `insert into orders (user_id, sku, amount_cents, provider) values ($1::uuid,$2,$3,$4)
-     returning id::text, created_at`,
-    [me, sku, item.cents, provider],
+  const provider = paymentProvider();
+  const order = await one<{ id: string }>(
+    `insert into orders (user_id, sku, amount_cents, provider) values ($1::uuid,$2,$3,$4) returning id::text`,
+    [me, sku, item.cents, provider.name],
   );
-  return c.json({ orderId: order?.id, sku, amountCents: item.cents, title: item.title, provider, status: 'pending' });
+  if (!order) throw fail('INTERNAL', '下单失败');
+
+  const intent = await provider.createPayment({ id: order.id.replace(/-/g, ''), amountCents: item.cents, description: item.title });
+  return c.json({ orderId: order.id, sku, amountCents: item.cents, title: item.title, provider: provider.name, status: 'pending', intent });
 });
 
 app.post('/v1/orders/:id/pay', async (c) => {
   const me = await authed(c);
-  const order = await one<{ id: string; sku: string; status: string }>(
-    'select id::text, sku, status from orders where id = $1::uuid and user_id = $2::uuid',
+  const order = await one<{ id: string; status: string }>(
+    'select id::text, status from orders where id = $1::uuid and user_id = $2::uuid',
     [c.req.param('id'), me],
   );
   if (!order) throw fail('NOT_FOUND', '订单不存在');
   if (order.status === 'paid') throw fail('CONFLICT', '订单已支付');
 
-  const provider = process.env.PAYMENT_PROVIDER ?? 'mock';
-  if (provider !== 'mock') {
-    throw fail('BAD_REQUEST', `PAYMENT_PROVIDER=${provider} 未实现：请在 server/src/payment.ts 接入支付宝/微信`);
+  const provider = paymentProvider();
+  if (provider.name !== 'mock') {
+    // 真实支付由回调结算，这里只回状态
+    return c.json({ status: 'pending', hint: '等待支付平台回调' });
+  }
+  const result = await settleOrder(order.id, 'mock');
+  return c.json(result);
+});
+
+app.post('/v1/payments/wechat/notify', async (c) => {
+  const provider = paymentProvider();
+  if (provider.name !== 'wechat') throw fail('BAD_REQUEST', '当前未启用微信支付');
+
+  const rawBody = await c.req.text();
+  const headers: Record<string, string | undefined> = {
+    'wechatpay-timestamp': c.req.header('wechatpay-timestamp'),
+    'wechatpay-nonce': c.req.header('wechatpay-nonce'),
+    'wechatpay-signature': c.req.header('wechatpay-signature'),
+    'wechatpay-serial': c.req.header('wechatpay-serial'),
+  };
+
+  const result = await provider.parseNotify(headers, rawBody);
+  const order = await one<{ id: string; amount_cents: number }>(
+    'select id::text, amount_cents from orders where id = $1::uuid',
+    [result.orderId],
+  );
+  if (!order) throw fail('NOT_FOUND', '订单不存在');
+  if (order.amount_cents !== result.amountCents) {
+    throw fail('BAD_REQUEST', '金额不一致，疑似篡改');
   }
 
-  const item = SKUS[order.sku];
-  await query("update orders set status = 'paid', paid_at = now() where id = $1::uuid", [order.id]);
-  const updated = await one<{ member_until: string }>(
-    `update users
-        set member_until = greatest(coalesce(member_until, now()), now()) + ($2 || ' days')::interval
-      where id = $1::uuid returning member_until`,
-    [me, String(item.days)],
-  );
-  await notify(me, 'system', '会员已开通', `${item.title}，有效期至 ${updated?.member_until ?? ''}`, { sku: order.sku });
-  return c.json({ isMember: true, memberUntil: updated?.member_until ?? null });
+  await settleOrder(order.id, result.transactionId);
+  return c.json({ code: 'SUCCESS', message: '成功' });
 });
 
 // ---------- 通知 ----------
