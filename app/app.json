@@ -1,28 +1,69 @@
 {
   "expo": {
-    "name": "app",
-    "slug": "app",
+    "name": "同频",
+    "slug": "tongpin",
+    "scheme": "tongpin",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
+    "newArchEnabled": true,
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#FFF1F4"
+    },
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": false,
+      "bundleIdentifier": "app.tongpin.dating",
+      "infoPlist": {
+        "NSLocationWhenInUseUsageDescription": "用于计算距离、推荐同城的人。位置只保存为约 1.2km 的网格。",
+        "NSPhotoLibraryUsageDescription": "用于选择头像与照片。",
+        "NSCameraUsageDescription": "用于拍摄头像与照片。",
+        "NSMicrophoneUsageDescription": "用于录制语音消息。"
+      }
     },
     "android": {
+      "package": "app.tongpin.dating",
+      "versionCode": 1,
+      "permissions": [
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_FINE_LOCATION",
+        "CAMERA",
+        "RECORD_AUDIO",
+        "POST_NOTIFICATIONS"
+      ],
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
+        "backgroundColor": "#FFF1F4",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
-      "predictiveBackGestureEnabled": false
+      "predictiveBackGestureEnabled": true
     },
     "web": {
       "favicon": "./assets/favicon.png"
     },
     "plugins": [
-      "expo-audio"
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "同频用你的位置计算距离、推荐同城的人。"
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "同频需要访问相册来设置头像与照片。",
+          "cameraPermission": "同频需要使用相机拍摄头像。"
+        }
+      ],
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "同频需要使用麦克风录制语音消息。"
+        }
+      ]
     ]
   }
 }

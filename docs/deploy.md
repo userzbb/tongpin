@@ -54,12 +54,54 @@ node --import tsx src/index.ts
 
 ## App 打包
 
+### 现状
+
+**没有产出任何 APK/AAB。** 目前只做过 `expo export`（JS bundle），那是给热更新用的，不是安装包。
+本机也没有 Android SDK 与 JDK 17（只有 Java 26），无法本地出包。
+
+已完成、可验证的部分：
+
+- `app/app.json` 生产配置：包名 `app.tongpin.dating`、`versionCode`、定位/相机/麦克风/通知权限、三处权限文案。
+- `app/eas.json`：`preview`（APK）/ `production`（AAB）两个 profile。
+- `npx expo prebuild --platform android` 成功生成原生工程，`AndroidManifest.xml` 里权限与包名正确（生成后已删除，EAS 会重新生成）。
+
+### 方式一：EAS 云构建（推荐，不需要本机 SDK）
+
 ```bash
+npm i -g eas-cli
+eas login                                  # 需要 Expo 账号
 cd app
-EXPO_PUBLIC_API_BASE=https://api.your-domain.com/v1 npx expo export --platform android
-# 或
-eas build -p android --profile production
+EXPO_PUBLIC_API_BASE=https://api.your-domain.com/v1 \
+  eas build -p android --profile preview    # 产出 .apk，可直装
+EXPO_PUBLIC_API_BASE=https://api.your-domain.com/v1 \
+  eas build -p android --profile production # 产出 .aab，用于上架
 ```
+
+首次构建会问：是否生成 keystore（选是，EAS 托管）、是否用 remote credentials。
+
+注意：`EXPO_PUBLIC_*` 在构建时内联，**不同环境要各自构建一次**。
+
+### 方式二：本地出包
+
+```bash
+# 需要 JDK 17 + Android SDK 34，并设好 ANDROID_HOME
+cd app
+npx expo prebuild --platform android
+cd android && ./gradlew assembleRelease
+# 产物：android/app/build/outputs/apk/release/app-release.apk
+```
+
+当前机器缺 SDK、Java 版本也不对，这条路没跑通。
+
+### 上架前还需要
+
+| 项 | 说明 |
+|---|---|
+| 签名 | EAS 托管或自建 keystore；一旦上架不可更换 |
+| 图标/启动图 | 已有 `assets/icon.png`、`splash-icon.png`，需按品牌替换 |
+| 隐私政策 URL | 应用内与商店都要填 |
+| 软著 / ICP 备案 | 国内应用商店必需 |
+| 应用商店素材 | 截图、描述、分级（交友类需说明 18+） |
 
 - `EXPO_PUBLIC_API_BASE` 在构建时内联，换环境要重新构建。
 - 不设该变量则跑内存 mock，适合商店截图/演示。
