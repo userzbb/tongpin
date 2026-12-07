@@ -65,5 +65,5 @@ cd db && npm i @electric-sql/pglite && node verify.mjs
 ## 约定
 
 - 端口：API `8787`，Web 预览 `8099`。
-- 数据全在内存：重启 API 回到种子数据；这是开发期为了零依赖的取舍，见 `db/README.md`。
+- 数据落在 `server/.pgdata/`（PGlite 的 Postgres 数据目录）：重启 API 不丢数据。删掉该目录即重置为种子数据。
 - 图片来自 Pexels（免费商用），来源记在 `app/src/assets.ts` 的 `photoCredits`。
