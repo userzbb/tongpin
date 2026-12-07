@@ -1,6 +1,6 @@
 # 同频 · 交友 App（设计 + 全栈）
 
-[![CI](https://github.com/OWNER/tongpin/actions/workflows/ci.yml/badge.svg)](https://github.com/OWNER/tongpin/actions/workflows/ci.yml)
+[![CI](https://github.com/userzbb/tongpin/actions/workflows/ci.yml/badge.svg)](https://github.com/userzbb/tongpin/actions/workflows/ci.yml)
 
 一个可运行的交友产品样例：Figma 级设计稿、React Native 客户端、TypeScript API、PostgreSQL 结构，四层同一套数据模型。
 
